@@ -1,0 +1,21 @@
+{
+  "name": "pulsehid",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source cross-platform HID peripheral configurator (WebHID + macOS Tauri v2)",
+  "license": "GPL-3.0-only",
+  "packageManager": "pnpm@10.6.3",
+  "scripts": {
+    "dev:web": "pnpm --filter @pulsehid/web dev",
+    "build:web": "pnpm --filter @pulsehid/web build",
+    "dev:desktop": "pnpm --filter @pulsehid/desktop tauri dev",
+    "build:desktop": "pnpm --filter @pulsehid/desktop tauri build",
+    "release:macos": "bash scripts/release-macos-local.sh",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

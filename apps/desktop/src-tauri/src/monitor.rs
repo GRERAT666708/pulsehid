@@ -1,0 +1,465 @@
+use crate::bluetooth;
+use crate::hid_bridge::{build_wire_report, strip_report_id, HidBridgeState};
+use crate::tray;
+use hidapi::{HidApi, HidDevice};
+use serde::Serialize;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
+
+const REALTEK_VID: u16 = 0x3837;
+const REALTEK_CONFIG_PAGE: u16 = 0xFF01;
+const REPORT_ID_SHORT: u8 = 0x11;
+const REPORT_ID_LONG: u8 = 0x12;
+const SHORT_LEN: usize = 20;
+const LONG_LEN: usize = 64;
+const CMD_READ_BATTERY: u8 = 0x06;
+const CMD_READ_FULL_CONFIG: u8 = 0x67;
+const CMD_WRITE_DPI: u8 = 0x40;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TelemetrySnapshot {
+    pub device_name: String,
+    pub percent: Option<u8>,
+    pub charging: bool,
+    pub link_state: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowBatteryAlert {
+    Warning20,
+    Critical10,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollOutcome {
+    Reading(TelemetrySnapshot),
+    TransientBusy { device_name: String },
+    DeviceAbsent,
+}
+
+#[derive(Debug, Default)]
+pub struct BatteryMonitorTracker {
+    pub last_device_name: Option<String>,
+    pub last_known_percent: Option<u8>,
+    pub last_charging: bool,
+    pub consecutive_misses: u8,
+    pub notified_20: bool,
+    pub notified_10: bool,
+}
+
+impl BatteryMonitorTracker {
+    /// Seeds a known-good battery reading (e.g. from frontend initial readConfig)
+    /// so the background monitor and frontend share one consistent battery cache.
+    pub fn seed_reading(&mut self, device_name: &str, percent: u8, charging: bool) {
+        self.last_device_name = Some(device_name.to_string());
+        if percent > 0 {
+            self.last_known_percent = Some(percent.min(100));
+        }
+        self.last_charging = charging;
+        self.consecutive_misses = 0;
+    }
+
+    /// Evaluates deduplicated low-battery notifications:
+    /// - Fires Warning20 once when percent <= 20 and not charging
+    /// - Fires Critical10 once when percent <= 10 and not charging
+    /// - Resets flags once charging starts or battery recovers >= 25%
+    pub fn evaluate_alert(&mut self, percent: u8, charging: bool) -> Option<LowBatteryAlert> {
+        if percent > 0 {
+            self.last_known_percent = Some(percent.min(100));
+        }
+        self.last_charging = charging;
+        if charging || percent >= 25 {
+            self.notified_20 = false;
+            self.notified_10 = false;
+            return None;
+        }
+        if percent <= 10 && !self.notified_10 {
+            self.notified_10 = true;
+            self.notified_20 = true;
+            return Some(LowBatteryAlert::Critical10);
+        }
+        if percent <= 20 && !self.notified_20 {
+            self.notified_20 = true;
+            return Some(LowBatteryAlert::Warning20);
+        }
+        None
+    }
+
+    /// Applies stability rules to prevent battery flickering or disappearing:
+    /// - TransientBusy: preserves last known battery completely
+    /// - Reading with percent == Some(0) on wireless: preserves last_known_percent
+    /// - DeviceAbsent: only clears to disconnected after 2 consecutive misses
+    pub fn reconcile(&mut self, outcome: PollOutcome) -> Option<(TelemetrySnapshot, Option<LowBatteryAlert>)> {
+        match outcome {
+            PollOutcome::Reading(mut snap) => {
+                self.consecutive_misses = 0;
+                self.last_device_name = Some(snap.device_name.clone());
+                // Wireless 2.4G dongles frequently report 0% while mouse sleeps or wakes:
+                // never clobber a previously known valid battery percentage with 0%!
+                if snap.percent == Some(0) && snap.link_state != "wired" && self.last_known_percent.is_some() {
+                    snap.percent = self.last_known_percent;
+                }
+                if snap.percent.is_none() && self.last_known_percent.is_some() {
+                    snap.percent = self.last_known_percent;
+                }
+                let alert = match snap.percent {
+                    Some(p) if p > 0 => self.evaluate_alert(p, snap.charging),
+                    _ => None,
+                };
+                Some((snap, alert))
+            }
+            PollOutcome::TransientBusy { device_name } => {
+                self.consecutive_misses = 0;
+                self.last_device_name = Some(device_name.clone());
+                // Keep showing last known battery smoothly without wiping or alerting
+                self.last_known_percent.map(|p| {
+                    (
+                        TelemetrySnapshot {
+                            device_name,
+                            percent: Some(p),
+                            charging: self.last_charging,
+                            link_state: "online".to_string(),
+                            source: "hid-cached".to_string(),
+                        },
+                        None,
+                    )
+                })
+            }
+            PollOutcome::DeviceAbsent => {
+                self.consecutive_misses = self.consecutive_misses.saturating_add(1);
+                if self.consecutive_misses < 2 {
+                    // First miss tolerance: keep cached battery stable
+                    if let (Some(name), Some(p)) = (self.last_device_name.clone(), self.last_known_percent) {
+                        return Some((
+                            TelemetrySnapshot {
+                                device_name: name,
+                                percent: Some(p),
+                                charging: self.last_charging,
+                                link_state: "sleeping".to_string(),
+                                source: "hid-cached".to_string(),
+                            },
+                            None,
+                        ));
+                    }
+                }
+                // Confirmed physical unplug after 2 consecutive misses
+                self.last_known_percent = None;
+                None
+            }
+        }
+    }
+
+    /// Formats the compact macOS menu bar title.
+    pub fn format_tray_title(percent: Option<u8>, charging: bool, link_state: &str) -> String {
+        match (percent, charging, link_state) {
+            (Some(p), true, _) => format!("⚡ {p}%"),
+            (Some(p), false, "sleeping") => format!("💤 {p}%"),
+            (Some(p), false, _) => format!("{p}%"),
+            (None, _, _) => "HID".to_string(),
+        }
+    }
+}
+
+pub struct MonitorState {
+    pub tracker: Mutex<BatteryMonitorTracker>,
+    pub latest: Mutex<Option<TelemetrySnapshot>>,
+}
+
+impl Default for MonitorState {
+    fn default() -> Self {
+        Self {
+            tracker: Mutex::new(BatteryMonitorTracker::default()),
+            latest: Mutex::new(None),
+        }
+    }
+}
+
+fn invert(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().map(|b| b ^ 0xFF).collect()
+}
+
+fn query_feature(
+    dev: &HidDevice,
+    report_id: u8,
+    payload_len: usize,
+    cmd: u8,
+    args: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut plain = vec![0u8; payload_len];
+    plain[0] = cmd;
+    for (i, &b) in args.iter().enumerate().take(payload_len.saturating_sub(1)) {
+        plain[i + 1] = b;
+    }
+    let wire = build_wire_report(report_id, &invert(&plain));
+    dev.send_feature_report(&wire)
+        .map_err(|e| format!("send_feature_report failed: {e}"))?;
+
+    for _ in 0..6 {
+        thread::sleep(Duration::from_millis(20));
+        let mut rx = vec![0u8; payload_len + 1];
+        rx[0] = report_id;
+        let n = dev
+            .get_feature_report(&mut rx)
+            .map_err(|e| format!("get_feature_report failed: {e}"))?;
+        let payload = strip_report_id(&rx[..n], report_id);
+        let decoded = invert(&payload);
+        if decoded.first().copied() == Some(cmd) {
+            return Ok(decoded);
+        }
+    }
+    Err(format!("HID echo mismatch for cmd 0x{cmd:02X}"))
+}
+
+fn find_realtek_path_and_name() -> Option<(String, String)> {
+    let api = HidApi::new().ok()?;
+    let info = api
+        .device_list()
+        .find(|d| d.vendor_id() == REALTEK_VID && d.usage_page() == REALTEK_CONFIG_PAGE)?;
+    let path = info.path().to_string_lossy().into_owned();
+    let name = info.product_string().unwrap_or("MCHOSE Mouse").to_string();
+    Some((path, name))
+}
+
+fn poll_realtek_device(hid_state: &HidBridgeState) -> PollOutcome {
+    let Ok(_guard) = hid_state.lock_io() else {
+        return PollOutcome::DeviceAbsent;
+    };
+    let Some((path, name)) = find_realtek_path_and_name() else {
+        return PollOutcome::DeviceAbsent;
+    };
+
+    let query_res = hid_state.with_device(&path, |dev| {
+        query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_READ_BATTERY, &[])
+    });
+
+    let Ok(d) = query_res else {
+        return PollOutcome::TransientBusy { device_name: name };
+    };
+
+    let flags = *d.get(9).unwrap_or(&0);
+    let connect_mode = flags & 0x07;
+    let connect_status = (flags >> 3) & 0x01;
+    let raw_percent = (*d.get(10).unwrap_or(&0)).min(100);
+    let charging = *d.get(11).unwrap_or(&0) == 1;
+
+    let (link_state, percent) = if connect_mode == 0 {
+        ("wired".to_string(), Some(raw_percent))
+    } else if connect_mode == 1 && connect_status == 1 {
+        ("online".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+    } else if connect_mode == 1 {
+        ("sleeping".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+    } else {
+        ("unknown".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+    };
+
+    PollOutcome::Reading(TelemetrySnapshot {
+        device_name: name,
+        percent,
+        charging,
+        link_state,
+        source: "hid".to_string(),
+    })
+}
+
+pub fn seed_external_battery(app: &AppHandle, device_name: &str, percent: u8, charging: bool) {
+    let monitor_state = app.state::<MonitorState>();
+    if let Ok(mut tracker) = monitor_state.tracker.lock() {
+        tracker.seed_reading(device_name, percent, charging);
+    }
+    let snap = TelemetrySnapshot {
+        device_name: device_name.to_string(),
+        percent: Some(percent.min(100)),
+        charging,
+        link_state: "online".to_string(),
+        source: "hid".to_string(),
+    };
+    if let Ok(mut latest) = monitor_state.latest.lock() {
+        *latest = Some(snap.clone());
+    }
+    let _ = app.emit("device-telemetry", &snap);
+}
+
+pub fn quick_switch_dpi_stage(app: &AppHandle, stage_index: u8) -> Result<(), String> {
+    let hid_state = app.state::<HidBridgeState>();
+    let _guard = hid_state.lock_io()?;
+    let (path, _) = find_realtek_path_and_name()
+        .ok_or_else(|| "No compatible 0x3837 mouse connected".to_string())?;
+
+    hid_state.with_device(&path, |dev| {
+        let cfg = query_feature(dev, REPORT_ID_LONG, LONG_LEN, CMD_READ_FULL_CONFIG, &[])?;
+        let dpi_sum = (*cfg.get(17).unwrap_or(&6)).clamp(1, 6);
+        if stage_index >= dpi_sum {
+            return Err(format!("DPI stage {} out of enabled range 1..{}", stage_index + 1, dpi_sum));
+        }
+        let reserved = *cfg.get(4).unwrap_or(&0);
+        let mut args = Vec::with_capacity(16);
+        args.push(stage_index);
+        args.push(stage_index);
+        args.push(reserved);
+        for off in 5..17 {
+            args.push(*cfg.get(off).unwrap_or(&0));
+        }
+        args.push(dpi_sum);
+
+        thread::sleep(Duration::from_millis(25));
+        let _ = query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_WRITE_DPI, &args)?;
+        Ok(())
+    })
+}
+
+pub fn poll_once_and_update(app: &AppHandle) -> Option<TelemetrySnapshot> {
+    let monitor_state = app.state::<MonitorState>();
+    let hid_state = app.state::<HidBridgeState>();
+
+    let mut outcome = poll_realtek_device(&hid_state);
+    if matches!(outcome, PollOutcome::DeviceAbsent) {
+        if let Some(bt) = bluetooth::bt_list_batteries()
+            .ok()
+            .and_then(|mut list| list.drain(..).next())
+        {
+            outcome = PollOutcome::Reading(TelemetrySnapshot {
+                device_name: bt.name,
+                percent: Some(bt.percent),
+                charging: false,
+                link_state: "bluetooth".to_string(),
+                source: "bluetooth-standard".to_string(),
+            });
+        }
+    }
+
+    let reconciled = monitor_state
+        .tracker
+        .lock()
+        .ok()
+        .and_then(|mut t| t.reconcile(outcome));
+
+    if let Some((snap, alert)) = reconciled {
+        let title =
+            BatteryMonitorTracker::format_tray_title(snap.percent, snap.charging, &snap.link_state);
+        tray::apply_tray_status(app, &title, &snap.device_name, snap.percent, &snap.link_state);
+
+        if let Some(level) = alert {
+            let body = match level {
+                LowBatteryAlert::Warning20 => format!(
+                    "{} 电量低于 20%（当前 {}%），建议尽快充电。",
+                    snap.device_name,
+                    snap.percent.unwrap_or(0)
+                ),
+                LowBatteryAlert::Critical10 => format!(
+                    "{} 电量告急（当前 {}%），请立即连接充电！",
+                    snap.device_name,
+                    snap.percent.unwrap_or(0)
+                ),
+            };
+            let _ = app
+                .notification()
+                .builder()
+                .title("PulseHID 低电量提醒")
+                .body(body)
+                .show();
+        }
+
+        if let Ok(mut latest) = monitor_state.latest.lock() {
+            *latest = Some(snap.clone());
+        }
+        let _ = app.emit("device-telemetry", &snap);
+        Some(snap)
+    } else {
+        tray::apply_tray_status(app, "HID", "未连接兼容外设", None, "disconnected");
+        if let Ok(mut latest) = monitor_state.latest.lock() {
+            *latest = None;
+        }
+        None
+    }
+}
+
+pub fn spawn_background_monitor(app: AppHandle) {
+    thread::spawn(move || {
+        // Give frontend startup auto-discovery 4s to settle cleanly first
+        thread::sleep(Duration::from_secs(4));
+        loop {
+            let _ = poll_once_and_update(&app);
+            thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+#[tauri::command]
+pub fn monitor_get_telemetry(
+    app: AppHandle,
+    force_refresh: Option<bool>,
+) -> Result<Option<TelemetrySnapshot>, String> {
+    if force_refresh.unwrap_or(false) {
+        return Ok(poll_once_and_update(&app));
+    }
+    let state = app.state::<MonitorState>();
+    let latest = state.latest.lock().map_err(|e| e.to_string())?.clone();
+    Ok(latest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduplicates_20_and_10_percent_alerts_and_resets_on_charge() {
+        let mut tracker = BatteryMonitorTracker::default();
+        assert_eq!(tracker.evaluate_alert(50, false), None);
+        assert_eq!(tracker.evaluate_alert(20, false), Some(LowBatteryAlert::Warning20));
+        assert_eq!(tracker.evaluate_alert(18, false), None);
+        assert_eq!(tracker.evaluate_alert(10, false), Some(LowBatteryAlert::Critical10));
+        assert_eq!(tracker.evaluate_alert(9, false), None);
+        assert_eq!(tracker.evaluate_alert(12, true), None);
+        assert!(!tracker.notified_20 && !tracker.notified_10);
+        assert_eq!(tracker.evaluate_alert(19, false), Some(LowBatteryAlert::Warning20));
+    }
+
+    #[test]
+    fn preserves_cached_battery_on_transient_busy_and_wireless_sleep_zero() {
+        let mut tracker = BatteryMonitorTracker::default();
+        tracker.seed_reading("MCHOSE A7 V2 Pro", 64, false);
+
+        // Transient HID contention must NOT wipe battery
+        let busy_res = tracker.reconcile(PollOutcome::TransientBusy {
+            device_name: "MCHOSE A7 V2 Pro".to_string(),
+        });
+        assert_eq!(busy_res.unwrap().0.percent, Some(64));
+
+        // Wireless sleep returning 0% must preserve 64%
+        let sleep_res = tracker.reconcile(PollOutcome::Reading(TelemetrySnapshot {
+            device_name: "MCHOSE A7 V2 Pro".to_string(),
+            percent: Some(0),
+            charging: false,
+            link_state: "sleeping".to_string(),
+            source: "hid".to_string(),
+        }));
+        assert_eq!(sleep_res.unwrap().0.percent, Some(64));
+    }
+
+    #[test]
+    fn clears_battery_only_after_two_consecutive_absent_polls() {
+        let mut tracker = BatteryMonitorTracker::default();
+        tracker.seed_reading("MCHOSE A7 V2 Pro", 42, false);
+
+        // 1st miss: keeps 42% cached
+        let first_miss = tracker.reconcile(PollOutcome::DeviceAbsent);
+        assert_eq!(first_miss.unwrap().0.percent, Some(42));
+
+        // 2nd consecutive miss: confirmed physical unplug -> None
+        let second_miss = tracker.reconcile(PollOutcome::DeviceAbsent);
+        assert!(second_miss.is_none());
+        assert_eq!(tracker.last_known_percent, None);
+    }
+
+    #[test]
+    fn formats_tray_titles_for_active_charging_and_sleeping_states() {
+        assert_eq!(BatteryMonitorTracker::format_tray_title(Some(88), false, "online"), "88%");
+        assert_eq!(BatteryMonitorTracker::format_tray_title(Some(88), true, "wired"), "⚡ 88%");
+        assert_eq!(BatteryMonitorTracker::format_tray_title(Some(88), false, "sleeping"), "💤 88%");
+        assert_eq!(BatteryMonitorTracker::format_tray_title(None, false, "disconnected"), "HID");
+    }
+}
