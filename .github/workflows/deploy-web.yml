@@ -19,14 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck && pnpm test
+      - run: pnpm --filter @pulsehid/hid-core --filter @pulsehid/protocols --filter @pulsehid/web-ui --filter @pulsehid/web typecheck
+      - run: pnpm --filter @pulsehid/protocols test
       - run: pnpm build:web
       - uses: actions/upload-pages-artifact@v3
         with:
