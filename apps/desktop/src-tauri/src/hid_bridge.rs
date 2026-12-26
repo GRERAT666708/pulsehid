@@ -509,6 +509,10 @@ pub async fn hid_send_output_report(
     data: Vec<u8>,
 ) -> Result<(), String> {
     HidBridgeState::run_async(app, move |ctx| {
+        // Clear any stale/unconsumed 0xAA replies queued before this new 0x55 command frame
+        if data.first().copied() == Some(0x55) {
+            ctx.cmd_reply_queue.clear();
+        }
         let wire = build_wire_report(report_id, &data);
         ctx.with_device(&path, |device| {
             device

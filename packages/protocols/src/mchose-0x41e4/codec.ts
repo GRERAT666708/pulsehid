@@ -1,12 +1,14 @@
+import type { KeyboardSideLightingState, MchoseActionBytes, SocdPriority } from '@pulsehid/hid-core';
+
 /**
- * Clean-room codec for MCHOSE 0x41E4-family Hall-Effect magnetic switch keyboards
- * (e.g., Ace 68 Air-III 0x41E4:0x2132, Jet 75 II 0x41E4:0x211A, fw 0x0116).
+ * Clean-room codec for MCHOSE `glw` Hall-Effect magnetic switch keyboards
+ * (30 models across VID 0x41E4 & 0x3837, verified on Ace 68 Air-III 0x41E4:0x2132 fw 0x0116).
  *
- * Transport: Interface 1, UsagePage 0x0001 / Usage 0x0000, Report ID 0x00,
- * 64-byte Interrupt Output Report (0x55) -> 64-byte Interrupt Input Report (0xAA).
+ * Transport: Interface 1, UsagePage 0x0001 / Usage 0x0000 (or 0xFF00 / 0x0001),
+ * Report ID 0x00, 64-byte Interrupt Output Report (0x55) -> 64-byte Interrupt Input Report (0xAA).
  *
- * SAFETY: Firmware update, bootloader (0x41E4:0x2119), factory reset, and raw magnetic
- * calibration commands are deliberately omitted.
+ * SAFETY: Firmware update, bootloader (FuncConfig byte 0 bit 0), factory reset (0xEE),
+ * and raw magnetic calibration commands (0xA8/0xA9/0xB1) are deliberately omitted.
  */
 
 export const PACKET_SIZE_64 = 64;
@@ -14,7 +16,7 @@ export const MAX_CHUNK_DATA = 56;
 export const HOST_MAGIC = 0x55;
 export const DEVICE_MAGIC = 0xaa;
 export const LIVE_TRAVEL_REPORT_MAGIC = 0xa0;
-export const SETTINGS_DEBUG_TRAVEL_BIT = 0x08; // settings block byte[7] bit 3
+export const SETTINGS_DEBUG_TRAVEL_BIT = 0x08; // FuncConfig byte[7] bit 3
 
 export const CMD_KB_DEVICE_INFO = 0x03;
 export const CMD_KB_READ_PROFILES = 0x04;
@@ -23,9 +25,35 @@ export const CMD_KB_WRITE_SETTINGS = 0x06;
 export const CMD_KB_FACTORY_KEYMAP = 0x07;
 export const CMD_KB_READ_KEYMAP = 0x08;
 export const CMD_KB_WRITE_KEYMAP = 0x09;
+export const CMD_KB_READ_KEY_COLORS = 0x0a;
+export const CMD_KB_WRITE_KEY_COLORS = 0x0b;
+export const CMD_KB_READ_MACROS = 0x0c;
+export const CMD_KB_WRITE_MACROS = 0x0d;
 export const CMD_KB_WRITE_PROFILES = 0x0e;
 export const CMD_KB_READ_TRIGGER = 0xa0;
 export const CMD_KB_WRITE_TRIGGER = 0xa1;
+export const CMD_KB_READ_DKS = 0xa2;
+export const CMD_KB_WRITE_DKS = 0xa3;
+export const CMD_KB_READ_MOD_TAP = 0xa4;
+export const CMD_KB_WRITE_MOD_TAP = 0xa5;
+export const CMD_KB_READ_TOGGLE = 0xa6;
+export const CMD_KB_WRITE_TOGGLE = 0xa7;
+/** Volatile RAM per-key RGB command (zero flash wear; auto-reverts when updates stop). */
+export const CMD_KB_LIVE_KEY_COLORS = 0xdd;
+
+export const ACTION_TYPE_KEY = 0x10;
+export const ACTION_TYPE_MOUSE = 0x20;
+export const ACTION_TYPE_WHEEL = 0x21;
+export const ACTION_TYPE_MEDIA = 0x30;
+export const ACTION_TYPE_SYSTEM = 0x40;
+export const ACTION_TYPE_MACRO = 0x70;
+export const ACTION_TYPE_DKS = 0x90;
+export const ACTION_TYPE_TOGGLE = 0x91;
+export const ACTION_TYPE_MOD_TAP = 0x92;
+export const ACTION_TYPE_RS = 0x93;
+export const ACTION_TYPE_SOCD = 0x94;
+export const ACTION_TYPE_LT = 0x95;
+export const ACTION_TYPE_SPECIAL = 0xf0;
 
 export interface LightingEffectOption {
   id: number;
@@ -34,6 +62,7 @@ export interface LightingEffectOption {
 
 export const KB_LIGHTING_EFFECTS: readonly LightingEffectOption[] = [
   { id: 255, name: '关闭灯光' },
+  { id: 0, name: '单键自定义光效' },
   { id: 3, name: '单色常亮' },
   { id: 4, name: '单色呼吸' },
   { id: 1, name: '彩虹循环' },
@@ -56,7 +85,14 @@ export const KB_LIGHTING_EFFECTS: readonly LightingEffectOption[] = [
   { id: 21, name: '绚丽烟花' },
   { id: 22, name: '三角弹跳' },
   { id: 5, name: '律动迪斯科' },
-  { id: 0, name: '自定义光效' },
+];
+
+export const KB_SIDE_LIGHTING_EFFECTS: readonly LightingEffectOption[] = [
+  { id: 0, name: '流光溢彩' },
+  { id: 1, name: '彩虹循环' },
+  { id: 2, name: '呼吸渐变' },
+  { id: 3, name: '单色常亮' },
+  { id: 4, name: '关闭侧灯' },
 ];
 
 export const HID_USAGE_LABELS: ReadonlyMap<number, string> = new Map([
@@ -69,24 +105,33 @@ export const HID_USAGE_LABELS: ReadonlyMap<number, string> = new Map([
   [0x1e, '1'], [0x1f, '2'], [0x20, '3'], [0x21, '4'], [0x22, '5'],
   [0x23, '6'], [0x24, '7'], [0x25, '8'], [0x26, '9'], [0x27, '0'],
   [0x28, 'ENTER'], [0x29, 'ESC'], [0x2a, 'BKSP'], [0x2b, 'TAB'], [0x2c, 'SPACE'],
-  [0x2d, '-'], [0x2e, '='], [0x2f, '['], [0x30, ']'], [0x31, '\\'],
+  [0x2d, '-'], [0x2e, '='], [0x2f, '['], [0x30, ']'], [0x31, '\\'], [0x32, '#'],
   [0x33, ';'], [0x34, "'"], [0x35, '`'], [0x36, ','], [0x37, '.'], [0x38, '/'],
   [0x39, 'CAPS'],
   [0x3a, 'F1'], [0x3b, 'F2'], [0x3c, 'F3'], [0x3d, 'F4'], [0x3e, 'F5'], [0x3f, 'F6'],
   [0x40, 'F7'], [0x41, 'F8'], [0x42, 'F9'], [0x43, 'F10'], [0x44, 'F11'], [0x45, 'F12'],
+  [0x46, 'PRTSC'], [0x47, 'SCRLK'], [0x48, 'PAUSE'],
   [0x49, 'INS'], [0x4a, 'HOME'], [0x4b, 'PGUP'], [0x4c, 'DEL'], [0x4d, 'END'], [0x4e, 'PGDN'],
   [0x4f, '→'], [0x50, '←'], [0x51, '↓'], [0x52, '↑'],
+  [0x53, 'NUM'], [0x54, 'KP/'], [0x55, 'KP*'], [0x56, 'KP-'], [0x57, 'KP+'],
+  [0x58, 'KPENT'], [0x59, 'KP1'], [0x5a, 'KP2'], [0x5b, 'KP3'], [0x5c, 'KP4'],
+  [0x5d, 'KP5'], [0x5e, 'KP6'], [0x5f, 'KP7'], [0x60, 'KP8'], [0x61, 'KP9'],
+  [0x62, 'KP0'], [0x63, 'KP.'], [0x64, '<>'], [0x65, 'MENU'],
+  [0xe0, 'LCtrl'], [0xe1, 'LShift'], [0xe2, 'LOpt'], [0xe3, 'LCmd'],
+  [0xe4, 'RCtrl'], [0xe5, 'RShift'], [0xe6, 'ROpt'], [0xe7, 'RCmd'],
 ]);
 
 export const KEYMAP_QUICK_PRESETS: ReadonlyArray<{
   label: string;
   category: 'mac' | 'fn' | 'basic';
-  rawBytes: [number, number, number];
+  rawBytes: MchoseActionBytes;
 }> = [
   { label: 'ESC', category: 'basic', rawBytes: [0x10, 0x00, 0x29] },
   { label: '左 Ctrl', category: 'basic', rawBytes: [0x10, 0x01, 0x00] },
-  { label: '左 Cmd (⌘)', category: 'basic', rawBytes: [0x10, 0x08, 0x00] },
+  { label: '左 Shift', category: 'basic', rawBytes: [0x10, 0x02, 0x00] },
   { label: '左 Opt (⌥)', category: 'basic', rawBytes: [0x10, 0x04, 0x00] },
+  { label: '左 Cmd (⌘)', category: 'basic', rawBytes: [0x10, 0x08, 0x00] },
+  { label: 'Space', category: 'basic', rawBytes: [0x10, 0x00, 0x2c] },
   { label: 'Backspace', category: 'basic', rawBytes: [0x10, 0x00, 0x2a] },
   { label: 'Delete', category: 'basic', rawBytes: [0x10, 0x00, 0x4c] },
   { label: 'Home', category: 'basic', rawBytes: [0x10, 0x00, 0x4a] },
@@ -112,26 +157,47 @@ export const KEYMAP_QUICK_PRESETS: ReadonlyArray<{
   { label: '→', category: 'fn', rawBytes: [0x10, 0x00, 0x4f] },
 ];
 
-export function formatKeyEntryLabel(raw: [number, number, number]): string {
-  const [type, modMask, usage] = raw;
-  if (type === 0 && modMask === 0 && usage === 0) return '空/透传';
-  if (type === 0xf0 && modMask === 0xff && usage === 0x01) return 'FN';
-  if (type !== 0x10) {
-    return `0x${type.toString(16).toUpperCase()}:${usage.toString(16).toUpperCase()}`;
+export function usageToActionBytes(hidUsage: number, modMask = 0): MchoseActionBytes {
+  if (hidUsage >= 0xe0 && hidUsage <= 0xe7) {
+    return [ACTION_TYPE_KEY, modMask | (1 << (hidUsage - 0xe0)), 0x00];
+  }
+  if (hidUsage === 0 && modMask === 0) {
+    return [0x00, 0x00, 0x00];
+  }
+  return [ACTION_TYPE_KEY, modMask & 0xff, hidUsage & 0xff];
+}
+
+export function formatKeyEntryLabel(raw: MchoseActionBytes): string {
+  const [type, c1, c2] = raw;
+  if (type === 0 && c1 === 0 && c2 === 0) return '空/透传';
+  if (type === ACTION_TYPE_SPECIAL && c1 === 0xff && (c2 === 0x01 || c2 === 0x00)) return 'FN';
+  if (type === ACTION_TYPE_MACRO) return `宏 #${c1 + 1}`;
+  if (type === ACTION_TYPE_DKS) return `DKS #${c1 + 1}`;
+  if (type === ACTION_TYPE_TOGGLE) return `TGL #${c1 + 1}`;
+  if (type === ACTION_TYPE_MOD_TAP) return `MT ${c2 * 10}ms`;
+  if (type === ACTION_TYPE_RS) return 'RS 双切';
+  if (type === ACTION_TYPE_SOCD) return 'SOCD';
+  if (type === ACTION_TYPE_LT) return 'LT 反拉';
+  if (type === ACTION_TYPE_MOUSE) {
+    const names: Record<number, string> = { 1: '左键', 2: '右键', 4: '中键', 8: '后退', 16: '前进' };
+    return `鼠标${names[c1] ?? c1}`;
+  }
+  if (type !== ACTION_TYPE_KEY) {
+    return `0x${type.toString(16).toUpperCase()}:${c2.toString(16).toUpperCase()}`;
   }
   const mods: string[] = [];
-  if (modMask & 0x01) mods.push('⌃');
-  if (modMask & 0x02) mods.push('⇧');
-  if (modMask & 0x04) mods.push('⌥');
-  if (modMask & 0x08) mods.push('⌘');
-  if (modMask & 0x10) mods.push('R⌃');
-  if (modMask & 0x20) mods.push('R⇧');
-  if (modMask & 0x40) mods.push('R⌥');
-  if (modMask & 0x80) mods.push('R⌘');
-  if (usage === 0) {
+  if (c1 & 0x01) mods.push('⌃');
+  if (c1 & 0x02) mods.push('⇧');
+  if (c1 & 0x04) mods.push('⌥');
+  if (c1 & 0x08) mods.push('⌘');
+  if (c1 & 0x10) mods.push('R⌃');
+  if (c1 & 0x20) mods.push('R⇧');
+  if (c1 & 0x40) mods.push('R⌥');
+  if (c1 & 0x80) mods.push('R⌘');
+  if (c2 === 0) {
     return mods.join('+') || '禁用';
   }
-  const keyName = HID_USAGE_LABELS.get(usage) ?? `0x${usage.toString(16).toUpperCase()}`;
+  const keyName = HID_USAGE_LABELS.get(c2) ?? `0x${c2.toString(16).toUpperCase()}`;
   return mods.length > 0 ? `${mods.join('')}${keyName}` : keyName;
 }
 
@@ -153,6 +219,38 @@ export function hexToRgb(hex: string): [number, number, number] {
   const b = Number.parseInt(cleaned.slice(4, 6), 16);
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [59, 130, 246];
   return [r, g, b];
+}
+
+export function decodeSideLighting(settingsBytes: ArrayLike<number>): KeyboardSideLightingState {
+  const eff = settingsBytes[24] ?? 0;
+  const bright = Math.max(0, Math.min(100, settingsBytes[25] ?? 80));
+  const rawSpeed = settingsBytes[26] ?? 2;
+  const speed = Math.max(0, Math.min(4, 4 - rawSpeed));
+  const usePresetColor = (settingsBytes[27] ?? 1) !== 0;
+  const colorHex = rgbToHex(
+    settingsBytes[29] ?? 59,
+    settingsBytes[30] ?? 130,
+    settingsBytes[31] ?? 246,
+  );
+  return { effectId: eff, brightness: bright, speed, usePresetColor, colorHex };
+}
+
+export function applySideLightingToSettings(
+  settingsBlock: Uint8Array,
+  side: KeyboardSideLightingState,
+): Uint8Array {
+  const out = new Uint8Array(settingsBlock);
+  const [r, g, b] = hexToRgb(side.colorHex);
+  out[24] = side.effectId & 0xff;
+  out[25] = Math.max(0, Math.min(100, Math.round(side.brightness)));
+  out[26] = Math.max(0, Math.min(4, 4 - Math.round(side.speed)));
+  out[27] = side.usePresetColor ? 1 : 0;
+  out[29] = r;
+  out[30] = g;
+  out[31] = b;
+  // Safety invariant: never touch bootloader bit 0 of byte 0
+  out[0] &= ~0x01;
+  return out;
 }
 
 export const KB_POLLING_RATE_MAP: ReadonlyMap<number, number> = new Map([
@@ -217,12 +315,13 @@ export function decode64Reply(raw: Uint8Array): Decoded64Reply | null {
 export function splitIntoChunks(
   baseOffset: number,
   data: Uint8Array,
+  maxChunk = MAX_CHUNK_DATA,
 ): Array<{ offset: number; chunk: Uint8Array }> {
   const chunks: Array<{ offset: number; chunk: Uint8Array }> = [];
-  for (let pos = 0; pos < data.length; pos += MAX_CHUNK_DATA) {
+  for (let pos = 0; pos < data.length; pos += maxChunk) {
     chunks.push({
       offset: baseOffset + pos,
-      chunk: data.slice(pos, Math.min(pos + MAX_CHUNK_DATA, data.length)),
+      chunk: data.slice(pos, Math.min(pos + maxChunk, data.length)),
     });
   }
   return chunks;
@@ -230,7 +329,10 @@ export function splitIntoChunks(
 
 export interface TriggerRecordFields {
   switchType: number;
+  /** glw firmware keyMode: 0 = RT off (normal), 1 = Rapid Trigger on, 2 = Continuous Rapid Trigger */
   mode: 0 | 1 | 2;
+  /** Byte 1 high nibble (bits 4..7): SOCD priority (0=lastInput, 1=firstKey, 2=secondKey, 3=cancel) */
+  priority?: SocdPriority;
   actuationMm: number;
   rtPressMm: number;
   rtReleaseMm: number;
@@ -238,6 +340,8 @@ export interface TriggerRecordFields {
   releaseDeadZoneMm: number;
   pressPrecision?: number;
   releasePrecision?: number;
+  /** Upper bits 5..7 of byte 3 preserved as read. */
+  spareBits?: number;
 }
 
 function mmToUnit01(mm: number): number {
@@ -249,7 +353,8 @@ function unit01ToMm(units: number): number {
 }
 
 /**
- * Encodes an 8-byte per-key Hall-Effect trigger record (0.01mm precision).
+ * Encodes an 8-byte per-key Hall-Effect trigger record (`0xA1`, 0.01mm precision),
+ * strictly preserving Byte 1 high nibble SOCD `priority` and Byte 3 upper spare bits.
  */
 export function encodeTriggerRecord(fields: TriggerRecordFields): Uint8Array {
   const out = new Uint8Array(8);
@@ -260,11 +365,13 @@ export function encodeTriggerRecord(fields: TriggerRecordFields): Uint8Array {
   const releaseDz = Math.max(0, Math.min(127, Math.round(fields.releaseDeadZoneMm * 100)));
   const pressPrec = (fields.pressPrecision ?? 0) & 0x03;
   const releasePrec = (fields.releasePrecision ?? 0) & 0x03;
+  const priority = (fields.priority ?? 0) & 0x0f;
+  const spare = (fields.spareBits ?? 0) & 0x07;
 
   out[0] = 0xa0 | (fields.switchType & 0x0f);
-  out[1] = fields.mode & 0x03;
+  out[1] = (fields.mode & 0x0f) | (priority << 4);
   out[2] = act & 0xff;
-  out[3] = ((act >> 8) & 0x01) | (releasePrec << 1) | (pressPrec << 3);
+  out[3] = ((act >> 8) & 0x01) | (releasePrec << 1) | (pressPrec << 3) | (spare << 5);
   out[4] = rtPress & 0xff;
   out[5] = ((rtPress >> 8) & 0x01) | (pressDz << 1);
   out[6] = rtRelease & 0xff;
@@ -274,12 +381,12 @@ export function encodeTriggerRecord(fields: TriggerRecordFields): Uint8Array {
 
 export function decodeTriggerRecord(raw: Uint8Array, offset = 0): TriggerRecordFields {
   const b0 = raw[offset] ?? 0xa0;
-  const b1 = raw[offset + 1] ?? 1;
-  const b2 = raw[offset + 2] ?? 119;
+  const b1 = raw[offset + 1] ?? 0;
+  const b2 = raw[offset + 2] ?? 149;
   const b3 = raw[offset + 3] ?? 0;
-  const b4 = raw[offset + 4] ?? 14;
+  const b4 = raw[offset + 4] ?? 29;
   const b5 = raw[offset + 5] ?? 20;
-  const b6 = raw[offset + 6] ?? 14;
+  const b6 = raw[offset + 6] ?? 29;
   const b7 = raw[offset + 7] ?? 20;
 
   const actUnits = (b2 | ((b3 & 0x01) << 8)) + 1;
@@ -287,11 +394,16 @@ export function decodeTriggerRecord(raw: Uint8Array, offset = 0): TriggerRecordF
   const rtReleaseUnits = (b6 | ((b7 & 0x01) << 8)) + 1;
   const pressDzUnits = (b5 >> 1) & 0x7f;
   const releaseDzUnits = (b7 >> 1) & 0x7f;
-  const modeNum = b1 === 0 || b1 === 1 || b1 === 2 ? b1 : 1;
+  const rawMode = b1 & 0x0f;
+  const modeNum: 0 | 1 | 2 = rawMode === 0 ? 0 : rawMode === 2 ? 2 : 1;
+  const rawPriority = (b1 >> 4) & 0x0f;
+  const priority: SocdPriority =
+    rawPriority === 1 || rawPriority === 2 || rawPriority === 3 ? rawPriority : 0;
 
   return {
     switchType: b0 & 0x0f,
     mode: modeNum,
+    priority,
     actuationMm: unit01ToMm(actUnits),
     rtPressMm: unit01ToMm(rtPressUnits),
     rtReleaseMm: unit01ToMm(rtReleaseUnits),
@@ -299,6 +411,7 @@ export function decodeTriggerRecord(raw: Uint8Array, offset = 0): TriggerRecordF
     releaseDeadZoneMm: unit01ToMm(releaseDzUnits),
     releasePrecision: (b3 >> 1) & 0x03,
     pressPrecision: (b3 >> 3) & 0x03,
+    spareBits: (b3 >> 5) & 0x07,
   };
 }
 
@@ -314,31 +427,18 @@ export function pollingRateToKbCode(hz: number): number | undefined {
 }
 
 export interface LiveTravelSample {
-  entry: [number, number, number];
-  /** Big-endian u16 from bytes [6..7] in 0.10mm units on Ace 68 Air-III (0..40 => 0.0..4.0mm). */
+  entry: MchoseActionBytes;
   rawTravel: number;
   travelMm: number;
-  /** Byte 8: 0.01mm step/delta indicator (110..250 pressing, 10..150 releasing, 0..10 idle). */
   detailByte: number;
-  /** Byte 9: 0x01 when actively pressing down, 0xFF when releasing or idle. */
   direction: number;
   state: number;
 }
 
-/**
- * Decodes an asynchronous 0xA0 live key-travel input report emitted while
- * settings block byte[7] bit 3 (debug telemetry) is enabled.
- * Verified on physical Ace 68 Air-III (0x41E4:0x2132, GL8KH-PRO):
- * - bytes[1..3]: 3-byte factory key entry
- * - bytes[6..7]: big-endian u16 travel in 0.10mm units (0..40 => 0.00..4.00mm)
- * - byte[8]: 0.01mm quantized depth/delta (0..10 on idle drift keys)
- * - byte[9]: direction (0x01 = pressing, 0xFF = releasing/idle)
- * Rejects uncalibrated idle-drift readings (> 4.2mm).
- */
 export function decodeLiveTravelReport(raw: Uint8Array): LiveTravelSample | null {
   if (raw.length < 11 || raw[0] !== LIVE_TRAVEL_REPORT_MAGIC) return null;
   const rawTravel = ((raw[6] ?? 0) << 8) | (raw[7] ?? 0);
-  if (rawTravel > 42) return null; // Physically impossible idle baseline drift
+  if (rawTravel > 42) return null;
   const travelMm = Math.max(0, Math.min(4.0, Math.round((rawTravel / 10) * 100) / 100));
   return {
     entry: [raw[1] ?? 0, raw[2] ?? 0, raw[3] ?? 0],

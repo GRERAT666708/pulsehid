@@ -9,11 +9,13 @@ import {
 export interface AutoSceneUiState {
   enabled: boolean;
   defaultSceneId: string | null;
+  defaultDisablePointerAccel?: boolean | null;
   rules: Array<{
     id: string;
     bundleId: string;
     appName: string;
     sceneId: string;
+    disablePointerAccel?: boolean | null;
     enabled: boolean;
   }>;
 }
@@ -71,6 +73,7 @@ export function AutoScenePanel({
     if (state.rules.some((r) => r.bundleId.toLowerCase() === cleanId.toLowerCase())) {
       return;
     }
+    const isGamePreset = /crossover|whisky|steam|gfnpc/i.test(cleanId);
     onChange({
       ...state,
       rules: [
@@ -80,6 +83,7 @@ export function AutoScenePanel({
           bundleId: cleanId,
           appName: appName.trim() || cleanId,
           sceneId,
+          disablePointerAccel: isGamePreset ? true : null,
           enabled: true,
         },
       ],
@@ -263,9 +267,18 @@ export function AutoScenePanel({
           <div className="toggle-list">
             {state.rules.map((rule) => (
               <div className="toggle-row" key={rule.id}>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
                   <strong>{rule.appName}</strong>
-                  <div className="muted" style={{ fontSize: 12 }}>
+                  <div
+                    className="muted"
+                    style={{
+                      fontSize: 12,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={rule.bundleId}
+                  >
                     <code>{rule.bundleId}</code>
                   </div>
                 </div>
@@ -287,6 +300,35 @@ export function AutoScenePanel({
                         {sc.icon} {sc.name}
                       </option>
                     ))}
+                  </select>
+                  <select
+                    className="mini-input"
+                    title="进入此应用时的 macOS 指针加速度策略"
+                    value={
+                      rule.disablePointerAccel === true
+                        ? 'off'
+                        : rule.disablePointerAccel === false
+                          ? 'on'
+                          : 'inherit'
+                    }
+                    onChange={(e) => {
+                      const val =
+                        e.target.value === 'off'
+                          ? true
+                          : e.target.value === 'on'
+                            ? false
+                            : null;
+                      onChange({
+                        ...state,
+                        rules: state.rules.map((r) =>
+                          r.id === rule.id ? { ...r, disablePointerAccel: val } : r,
+                        ),
+                      });
+                    }}
+                  >
+                    <option value="inherit">加速度：跟随全局</option>
+                    <option value="off">禁用加速 (线性)</option>
+                    <option value="on">恢复系统加速</option>
                   </select>
                   <input
                     type="checkbox"
@@ -330,6 +372,7 @@ export function buildAutoSceneDto(
   default_scene_id: string | null;
   default_mouse_dpi_stage: number | null;
   default_keyboard_profile_index: number | null;
+  default_disable_pointer_accel: boolean | null;
   rules: AppSceneRuleDto[];
 } {
   const sceneMap = new Map(scenes.map((s) => [s.id, s]));
@@ -345,6 +388,7 @@ export function buildAutoSceneDto(
       scene_id: sc.id,
       mouse_dpi_stage: sc.mouseDpiStage,
       keyboard_profile_index: sc.keyboardProfileIndex,
+      disable_pointer_accel: r.disablePointerAccel ?? null,
       enabled: r.enabled,
     });
   }
@@ -353,6 +397,7 @@ export function buildAutoSceneDto(
     default_scene_id: defScene?.id ?? null,
     default_mouse_dpi_stage: defScene?.mouseDpiStage ?? null,
     default_keyboard_profile_index: defScene?.keyboardProfileIndex ?? null,
+    default_disable_pointer_accel: state.defaultDisablePointerAccel ?? null,
     rules,
   };
 }

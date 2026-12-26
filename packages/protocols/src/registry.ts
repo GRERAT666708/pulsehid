@@ -23,13 +23,25 @@ export const REGISTERED_PROFILES: readonly DeviceProfileDefinition[] = [
 ];
 
 function toFilters(profiles: readonly DeviceProfileDefinition[]): HidDeviceFilter[] {
-  return profiles.map((p) => ({
-    vendorId: p.vendorId,
-    productId: p.productId,
-    usagePage: p.usagePage,
-    usage: p.usage,
-    interfaceNumber: p.interfaceNumber,
-  }));
+  const out: HidDeviceFilter[] = [];
+  for (const p of profiles) {
+    out.push({
+      vendorId: p.vendorId,
+      productId: p.productId,
+      usagePage: p.usagePage,
+      usage: p.usage,
+      interfaceNumber: p.interfaceNumber,
+    });
+    if (p.altUsagePage !== undefined) {
+      out.push({
+        vendorId: p.vendorId,
+        productId: p.productId,
+        usagePage: p.altUsagePage,
+        usage: p.altUsage,
+      });
+    }
+  }
+  return out;
 }
 
 export function getSupportedHidFilters(): HidDeviceFilter[] {
@@ -45,16 +57,23 @@ export function getKeyboardHidFilters(): HidDeviceFilter[] {
 }
 
 export function matchDeviceProfile(info: HidDeviceDescriptor): DeviceProfileDefinition | undefined {
-  return REGISTERED_PROFILES.find(
-    (p) =>
-      p.vendorId === info.vendorId &&
-      p.productId === info.productId &&
+  return REGISTERED_PROFILES.find((p) => {
+    if (p.vendorId !== info.vendorId || p.productId !== info.productId) return false;
+    const primaryMatch =
       p.usagePage === info.usagePage &&
       (p.usage === undefined || p.usage === info.usage) &&
       (p.interfaceNumber === undefined ||
         info.interfaceNumber === undefined ||
-        p.interfaceNumber === info.interfaceNumber),
-  );
+        p.interfaceNumber === info.interfaceNumber);
+    if (primaryMatch) return true;
+    if (p.altUsagePage !== undefined) {
+      return (
+        p.altUsagePage === info.usagePage &&
+        (p.altUsage === undefined || p.altUsage === info.usage)
+      );
+    }
+    return false;
+  });
 }
 
 export function createMouseAdapter(profile: DeviceProfileDefinition): MouseProtocolAdapter {

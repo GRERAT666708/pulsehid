@@ -86,6 +86,17 @@
 
 ## 🛠️ 核心功能全览
 
+### ⌨️ 迈从 30 款 `glw` 磁轴旗舰全家桶 & 真硬件高级玩法（`v0.3.0` 新增）
+- **原生覆盖 30 款迈从 `glw` 磁轴键盘**（参考 [`open-he-mchose/driver`](https://github.com/open-he-mchose/driver) MIT 与 [`open-he-mchose/docs`](https://github.com/open-he-mchose/docs)）：覆盖 `Ace 60 / Ace 60 Pro / Ace 60X / God 60 / Ace 68 全系 / Ace 75 / Jet 75 / Mix 87 / G75 V2 / G87 V2 / GT 75 / K87S / K99 V3 / ZERO 75X`，内置 **60% ANSI / 60% ISO / 68% / 75% / 87% TKL / 99%** 六套参数化配列并自动通过 `cmd 0x07` 对齐真实 PCB 矩阵槽位。`G98 V3` / `K87 V3` 等未逆向的 `qhw` 机型提供明确提示与一键上报入口。
+- **真硬件 6 大高级磁轴玩法（`0xA2–0xA7`）**：完整实现硬件级 **SOCD (Snap Tap, `0x94`)**、**Rapid Strike (RS, `0x93`)**、**LT 单键反拉急停 (`0x95`)**、**Mod-Tap (`0x92`)**、**Toggle (`0x91`)** 与 **DKS 四段动态键程 (`0x90`)**，内置 32 共享槽位自动分配器与防冲突清理，同时补齐 **连续快速触发（Continuous RT）** 与触发记录 `priority` 字段保留。
+- **16 槽位全 Profile 共享板载宏（`0x0C / 0x0D`）**：支持实时按键录制、手动步骤与毫秒延时编排、单次/按住循环/开关循环三种播放模式与一键绑定到物理键位（自动适配 4096B / 8192B 机型内存上限）。
+- **单键自定义 RGB + `0xDD` 零损耗 RAM 实时预览 + 侧边灯箱**：支持画笔单击/拖拽涂色、FPS/MOBA/macOS 开发者分区预设，涂色过程通过 `0xDD` 易失性 RAM 帧实时点亮实体键盘（零 Flash 磨损），确认后再落盘 `0x0B` 并切入自定义光效；同步补齐 `FuncConfig` Bytes `24–31` 侧边灯箱独立控制。
+
+### 🖱️ macOS 原生鼠标手感接管（`v0.3.0` 新增）
+- **免权限即时禁用指针加速度**：通过原生 `IOKit`（`HIDMouseAcceleration`）与 `com.apple.mouse.linear` 实时切换外接鼠标 1:1 线性手感，**无需辅助功能权限、绝不影响 MacBook 触控板**，并自动快照原始曲线随时一键恢复。
+- **按需授权独立反转物理鼠标滚轮**：在独立监听线程通过 Quartz `CGEventTap` 过滤离散滚轮（`kCGScrollWheelEventIsContinuous == 0`），让物理鼠标滚轮保持 Windows 式滚动同时保留触控板自然滚动，支持 1×–5× 滚轮行数倍率；默认关闭、启动零弹窗，仅在用户主动开启时引导授权。
+- **前台 App 场景联动指针加速度**：在「App 自动场景联动」中可按应用独立配置进入时自动禁用指针加速度、切回桌面自动恢复。
+
 ### 🌐 多品牌协议双端桥接（`v0.2.0` 新增）
 - **WebHID ↔ macOS IOKit 透明桥接**：内置纯 TypeScript **USB HID 1.11 Report Descriptor 解析器**与 `HidDeviceWebHidShim`，将 macOS 原生 `hidapi` 句柄无缝映射为标准 WebHID 接口，桌面端与网页版共享同一套多品牌协议引擎。
 - **100+ 电竞鼠标覆盖（`@openmouse/protocol`）**：涵盖 **MCHOSE（Tier 1 原生真机认证）**、Logitech G、Razer、ATK / VXE / VGN、Pulsar、Lamzu / Scyrox、Keychron、Endgame Gear、Finalmouse、WLMouse、Attack Shark、Darmoshark、Rapoo、AJAZZ、SteelSeries、Corsair、Glorious、ASUS ROG、Ninjutso、HyperX、Redragon、Zaopin、Incott 等 50+ 品牌。
@@ -134,10 +145,10 @@ flowchart TB
 
 ---
 
-## 🗺️ 后续路线图（`v0.3.0` 规划）
+## 🗺️ 后续路线图（`v0.4.0` 规划）
 
-- **迈从磁轴全家桶深度扩展**（参考 [`open-he-mchose/driver`](https://github.com/open-he-mchose/driver) MIT 协议）：接入 32 款迈从 `glw` 磁轴键盘设备表（Ace 60/68 全系、Jet 75、Mix 87、K87S、K99 V3、ZERO 75X 等），补全**真硬件 SOCD (Snap Tap) / RS / DKS / Mod-Tap / Toggle、板载宏与单键自定义 RGB**。
-- **macOS 系统级鼠标手感接管**：内置一键关闭 macOS 指针加速度 + 鼠标滚轮独立反向滚动（不影响触控板自然滚动）。
+- **更多磁轴品牌原生深度协议**：将 Wooting / ATK / Keychron HE 的高级行程可视化与宏/灯光能力逐步升级至旗舰级工作台体验。
+- **迈从 `qhw` 无线磁轴协议适配**：欢迎拥有 `G98 V3` / `K87 V3` 的社区用户在「上报我的设备」提交抓包信息共同完成适配。
 
 ---
 

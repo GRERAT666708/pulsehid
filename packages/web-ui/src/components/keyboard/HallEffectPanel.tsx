@@ -2,12 +2,21 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   formatHex,
   MockHidDeviceHandle,
+  type DeviceProfileDefinition,
+  type DksActionSlot,
+  type HallEffectCapabilities,
   type HallEffectConfigBackupV1,
   type HallEffectConfigState,
   type HallEffectKeyConfig,
   type HidDeviceHandle,
   type KeyboardLightingState,
-  type SocdPairConfig,
+  type KeyboardSideLightingState,
+  type KeyPairBindingKind,
+  type MchoseActionBytes,
+  type OnboardMacroMode,
+  type OnboardMacroSlot,
+  type SocdPriority,
+  type VerificationTier,
 } from '@pulsehid/hid-core';
 import {
   BULK_LOW_ACTUATION_WARNING_MM,
@@ -26,14 +35,19 @@ import {
 } from '../../transports/tauri.js';
 import { FloatingSaveBar } from '../common/FloatingSaveBar.js';
 import { VerificationBadge } from '../common/VerificationBadge.js';
+import { AdvancedKeysPanel } from './AdvancedKeysPanel.js';
 import { HallEffectBoard, type KeyboardVisualTheme } from './HallEffectBoard.js';
+import { MacroEditorPanel } from './MacroEditorPanel.js';
 import { MagneticSwitchSvg } from './MagneticSwitchSvg.js';
+import { PerKeyRgbEditor } from './PerKeyRgbEditor.js';
 
 export interface HallEffectPanelProps {
   resolvedTheme: 'light' | 'dark';
   readOnly: boolean;
   busy: boolean;
   handle: HidDeviceHandle | null;
+  profile?: DeviceProfileDefinition | null;
+  verificationTier?: VerificationTier;
   state: HallEffectConfigState | null;
   onConnectKeyboard: () => void;
   onLoadVirtualKeyboard: () => void;
@@ -44,21 +58,43 @@ export interface HallEffectPanelProps {
   onCommitKeys: (updatedKeys: HallEffectKeyConfig[]) => void;
   onApplySafeTypingPreset: () => void;
   onSetLighting: (lighting: KeyboardLightingState) => void;
-  onSetKeyBinding: (layer: 0 | 1, matrixIndex: number, rawBytes: [number, number, number]) => void;
+  onSetSideLighting: (sideLight: KeyboardSideLightingState) => void;
+  onPreviewLivePerKeyRgb: (perKeyRgb: Record<number, string>) => void;
+  onSavePerKeyRgb: (perKeyRgb: Record<number, string>) => void;
+  onSetKeyBinding: (layer: 0 | 1, matrixIndex: number, rawBytes: MchoseActionBytes) => void;
   onResetKeyToFactory: (layer: 0 | 1, matrixIndex: number) => void;
-  onUpdateSocdPairs: (pairs: SocdPairConfig[]) => void;
+  onSavePairBinding: (
+    kind: KeyPairBindingKind,
+    keyAMatrix: number,
+    keyBMatrix: number,
+    socdPriority: SocdPriority,
+  ) => void;
+  onSaveModTapBinding: (
+    matrixIndex: number,
+    tapAction: MchoseActionBytes,
+    holdAction: MchoseActionBytes,
+    holdMs: number,
+  ) => void;
+  onSaveToggleBinding: (matrixIndex: number, targetAction: MchoseActionBytes) => void;
+  onSaveDksBinding: (
+    matrixIndex: number,
+    pointsMm: [number, number, number, number],
+    actions: [DksActionSlot, DksActionSlot, DksActionSlot, DksActionSlot],
+  ) => void;
+  onRemoveAdvancedBinding: (matrixIndex: number, partnerMatrixIndex?: number) => void;
+  onSaveMacros: (macros: OnboardMacroSlot[]) => void;
+  onBindMacroToKey: (matrixIndex: number, macroIndex: number, mode: OnboardMacroMode) => void;
   onExportBackup: () => void;
   onImportBackup: (backup: HallEffectConfigBackupV1) => void;
   onSetLiveTravelMode: (enabled: boolean) => Promise<boolean>;
 }
 
-type KbSubTab = 'trigger' | 'keymap' | 'lighting' | 'socd';
+type KbSubTab = 'trigger' | 'keymap' | 'advanced' | 'macros' | 'lighting';
 type KbThemePref = 'auto' | KeyboardVisualTheme;
 
 const ACTUATION_PRESETS = [0.2, 0.4, 0.8, 1.2, 1.5, 2.0];
 const COLOR_SWATCHES = ['#3b82f6', '#10b981', '#06b6d4', '#8b5cf6', '#ec4899', '#f59e0b', '#ef4444', '#ffffff'];
 
-// Anti-vibration thresholds for live visual tracking (never affects hardware actuation)
 const LIVE_WAKE_THRESHOLD_MM = 0.35;
 const LIVE_WAKE_SUSTAIN_MS = 30;
 const LIVE_STALE_SHALLOW_MS = 450;
@@ -76,6 +112,8 @@ export function HallEffectPanel({
   readOnly,
   busy,
   handle,
+  profile,
+  verificationTier = 'verified',
   state,
   onConnectKeyboard,
   onLoadVirtualKeyboard,
@@ -86,9 +124,18 @@ export function HallEffectPanel({
   onCommitKeys,
   onApplySafeTypingPreset,
   onSetLighting,
+  onSetSideLighting,
+  onPreviewLivePerKeyRgb,
+  onSavePerKeyRgb,
   onSetKeyBinding,
   onResetKeyToFactory,
-  onUpdateSocdPairs,
+  onSavePairBinding,
+  onSaveModTapBinding,
+  onSaveToggleBinding,
+  onSaveDksBinding,
+  onRemoveAdvancedBinding,
+  onSaveMacros,
+  onBindMacroToKey,
   onExportBackup,
   onImportBackup,
   onSetLiveTravelMode,
@@ -117,6 +164,14 @@ export function HallEffectPanel({
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
   const [draftSpeed, setDraftSpeed] = useState<number | null>(null);
 
+  // Per-Key RGB painter state
+  const [paintMode, setPaintMode] = useState(false);
+  const [brushColor, setBrushColor] = useState('#38bdf8');
+  const [liveRamPreview, setLiveRamPreview] = useState(true);
+  const [draftPerKeyRgb, setDraftPerKeyRgb] = useState<Record<number, string>>({});
+  const [perKeyDirty, setPerKeyDirty] = useState(false);
+  const livePreviewTimerRef = useRef<number | null>(null);
+
   // Live hardware analog key-travel telemetry state (0xA0 reports)
   const [liveTravelWanted, setLiveTravelWanted] = useState(true);
   const [liveTrackingActive, setLiveTrackingActive] = useState(false);
@@ -130,12 +185,37 @@ export function HallEffectPanel({
 
   const [draftActuation, setDraftActuation] = useState<number>(1.5);
   const [draftRtEnabled, setDraftRtEnabled] = useState<boolean>(false);
+  const [draftContinuousRt, setDraftContinuousRt] = useState<boolean>(false);
   const [draftRtPress, setDraftRtPress] = useState<number>(0.3);
   const [draftRtRelease, setDraftRtRelease] = useState<number>(0.3);
   const [draftTopDz, setDraftTopDz] = useState<number>(0.1);
   const [draftBottomDz, setDraftBottomDz] = useState<number>(0.1);
 
   const isRealKeyboard = Boolean(handle && !(handle instanceof MockHidDeviceHandle));
+  const heCaps: HallEffectCapabilities | null =
+    profile?.capabilities.kind === 'hall-effect-keyboard' ? profile.capabilities : null;
+
+  useEffect(() => {
+    if (!state) return;
+    setDraftPerKeyRgb(state.perKeyRgb ?? {});
+    setPerKeyDirty(false);
+  }, [state?.perKeyRgb, state?.activeProfile]);
+
+  useEffect(() => {
+    if (subTab !== 'lighting') {
+      setPaintMode(false);
+      if (livePreviewTimerRef.current !== null) {
+        window.clearTimeout(livePreviewTimerRef.current);
+        livePreviewTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (livePreviewTimerRef.current !== null) {
+        window.clearTimeout(livePreviewTimerRef.current);
+        livePreviewTimerRef.current = null;
+      }
+    };
+  }, [subTab]);
 
   const primarySelected = useMemo(() => {
     if (!state) return null;
@@ -156,6 +236,7 @@ export function HallEffectPanel({
     if (!primarySelected) return;
     setDraftActuation(primarySelected.actuationMm);
     setDraftRtEnabled(primarySelected.rapidTriggerEnabled);
+    setDraftContinuousRt(primarySelected.continuousRt);
     setDraftRtPress(primarySelected.rtPressMm);
     setDraftRtRelease(primarySelected.rtReleaseMm);
     setDraftTopDz(primarySelected.topDeadZoneMm);
@@ -164,7 +245,7 @@ export function HallEffectPanel({
     setConfirmBulkDanger(false);
   }, [primarySelected?.keyCode, state?.activeProfile]);
 
-  // 60fps RAF flush + 30ms sustained-press promotion + stale-bump auto-cleanup
+  // 60fps RAF flush for 0xA0 live travel tracking
   useEffect(() => {
     if (!liveTrackingActive) {
       travelBufferRef.current = {};
@@ -178,7 +259,6 @@ export function HallEffectPanel({
     const pump = () => {
       const now = performance.now();
       keyTrackersRef.current.forEach((tr, keyCode) => {
-        // Promote deliberate steady hold once sustained >= 30ms above 0.35mm
         if (
           !tr.awake &&
           tr.candidateSince !== null &&
@@ -192,12 +272,10 @@ export function HallEffectPanel({
             setActiveLiveKeyCode((cur) => (cur === keyCode ? cur : keyCode));
           }
         }
-        // Expire abandoned vibration candidate that stopped reporting
         if (!tr.awake && tr.candidateSince !== null && now - tr.lastSeenAt > 180) {
           tr.candidateSince = null;
           tr.lastMm = 0;
         }
-        // Auto-release stale shallow reading if keyboard never sent a trailing 0x00 frame
         if (tr.awake && tr.lastMm < 1.2 && now - tr.lastSeenAt > LIVE_STALE_SHALLOW_MS) {
           tr.awake = false;
           tr.candidateSince = null;
@@ -217,9 +295,7 @@ export function HallEffectPanel({
     return () => cancelAnimationFrame(rafId);
   }, [liveTrackingActive]);
 
-  // Manage real-time hardware analog travel telemetry lifecycle:
-  // Auto-starts on Trigger tab when real keyboard is connected & writable,
-  // and cleanly disables hardware telemetry bit on tab switch, readOnly lock, window hide, or unmount.
+  // Manage real-time hardware analog travel telemetry lifecycle (0xA0)
   useEffect(() => {
     const shouldRun = Boolean(
       isRealKeyboard && handle && state && subTab === 'trigger' && liveTravelWanted && !readOnly,
@@ -240,8 +316,6 @@ export function HallEffectPanel({
       detailByte: number,
       direction: number,
     ) => {
-      // Verified on physical Ace 68 Air-III (0x41E4:0x2132):
-      // rawTravel is big-endian 0.10mm units (0..40 => 0.0..4.0mm).
       if (rawTravel > 42) return;
       const keyCode = resolveKeyCodeFromFactoryEntry(entry);
       if (!keyCode) return;
@@ -253,7 +327,6 @@ export function HallEffectPanel({
         keyTrackersRef.current.set(keyCode, tr);
       }
 
-      // Filter out unpressed idle baseline drift pings
       if (!tr.awake && direction === 0xff && detailByte <= 0x10 && rawTravel > 0) {
         return;
       }
@@ -264,7 +337,6 @@ export function HallEffectPanel({
       tr.lastMm = mm;
 
       if (!tr.awake) {
-        // Anti-vibration gate: require >= 0.35mm sustained for >= 30ms before waking animation
         if (mm >= LIVE_WAKE_THRESHOLD_MM && direction === 0x01) {
           if (tr.candidateSince === null) {
             tr.candidateSince = now;
@@ -368,7 +440,6 @@ export function HallEffectPanel({
       setLiveTrackingActive(false);
       shutdownHardware();
     };
-    // Intentionally scoped to hardware handle, profile, subTab, readOnly, and user toggle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRealKeyboard, handle?.info.id, state?.activeProfile, subTab, liveTravelWanted, readOnly]);
 
@@ -386,7 +457,6 @@ export function HallEffectPanel({
       });
     };
     const onUp = (e: KeyboardEvent) => {
-      // macOS suppresses keyup for non-modifier keys while Meta is held; clear cleanly when Meta releases
       if (e.key === 'Meta') {
         clearAllPressed();
         return;
@@ -419,13 +489,13 @@ export function HallEffectPanel({
       <section className="card empty-hero">
         <div className="empty-icon">⌨️</div>
         <h2>尚未检测到兼容磁轴 / 客制化键盘</h2>
-        <p className="muted" style={{ maxWidth: 520, textAlign: 'center' }}>
-          插入 USB-C 键盘后将自动发现：迈从 Ace 68 Air-III 将自动进入旗舰磁轴实时行程工作台，其余{' '}
-          <strong>Wooting / ATK / Keychron / AULA / VIA 等 16 品牌键盘</strong>将通过多品牌桥接层安全接入。
+        <p className="muted" style={{ maxWidth: 560, textAlign: 'center' }}>
+          插入 USB-C 键盘后将自动发现：<strong>全部 30 款迈从 glw 磁轴键盘</strong>（Ace 60 / Ace 68 / Ace 75 / Jet 75 / Mix 87 / G75 / G87 / K99 等）将直连原生磁轴旗舰工作台（含真硬件 SOCD / RS / LT / DKS / 宏 / 单键 RGB），其余{' '}
+          <strong>Wooting / ATK / Keychron / AULA / VIA 等 16 品牌键盘</strong>通过多品牌桥接层安全接入。
         </p>
         <div className="badge-row" style={{ marginTop: 14, justifyContent: 'center' }}>
           <button className="btn primary" disabled={busy} onClick={onConnectKeyboard}>
-            连接键盘（16 品牌）
+            连接键盘（30 款迈从 + 16 品牌）
           </button>
           <button className="btn" disabled={busy} onClick={onLoadVirtualKeyboard}>
             加载虚拟 Ace 68 演示
@@ -449,6 +519,61 @@ export function HallEffectPanel({
     );
   }
 
+  const scheduleLiveRgbPreview = (nextMap: Record<number, string>) => {
+    if (!liveRamPreview || readOnly) return;
+    if (livePreviewTimerRef.current !== null) {
+      window.clearTimeout(livePreviewTimerRef.current);
+    }
+    livePreviewTimerRef.current = window.setTimeout(() => {
+      livePreviewTimerRef.current = null;
+      onPreviewLivePerKeyRgb(nextMap);
+    }, 110);
+  };
+
+  const handlePaintKey = (matrixIndex: number) => {
+    setDraftPerKeyRgb((prev) => {
+      const next = { ...prev, [matrixIndex]: brushColor };
+      scheduleLiveRgbPreview(next);
+      return next;
+    });
+    setPerKeyDirty(true);
+  };
+
+  const handleApplyZonePreset = (
+    preset: 'fps' | 'moba' | 'macos' | 'rainbow' | 'fill' | 'clear',
+  ) => {
+    const next: Record<number, string> = {};
+    const fpsMain = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
+    const fpsUtil = new Set(['ShiftLeft', 'ControlLeft', 'Space', 'KeyR', 'KeyE', 'KeyQ', 'Digit1', 'Digit2', 'Digit3']);
+    const mobaSkills = new Set(['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyD', 'KeyF']);
+    const macMods = new Set(['MetaLeft', 'AltLeft', 'ControlLeft', 'ShiftLeft', 'Escape', 'CapsLock', 'Enter', 'Backspace']);
+
+    state.keys.forEach((k, idx) => {
+      if (preset === 'clear') {
+        next[k.matrixIndex] = '#000000';
+      } else if (preset === 'fill') {
+        next[k.matrixIndex] = brushColor;
+      } else if (preset === 'fps') {
+        next[k.matrixIndex] = fpsMain.has(k.keyCode)
+          ? '#ef4444'
+          : fpsUtil.has(k.keyCode)
+            ? '#38bdf8'
+            : '#1e293b';
+      } else if (preset === 'moba') {
+        next[k.matrixIndex] = mobaSkills.has(k.keyCode) ? '#a855f7' : '#0f172a';
+      } else if (preset === 'macos') {
+        next[k.matrixIndex] = macMods.has(k.keyCode) ? '#3b82f6' : '#cbd5e1';
+      } else if (preset === 'rainbow') {
+        const palette = ['#ef4444', '#f59e0b', '#10b981', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
+        next[k.matrixIndex] = palette[(idx + k.row * 2) % palette.length];
+      }
+    });
+    setDraftPerKeyRgb(next);
+    setPerKeyDirty(true);
+    setPaintMode(true);
+    scheduleLiveRgbPreview(next);
+  };
+
   const selectPreset = (kind: 'wasd' | 'all' | 'alpha') => {
     if (kind === 'wasd') setSelectedCodes(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
     else if (kind === 'all') setSelectedCodes(state.keys.map((k) => k.keyCode));
@@ -463,13 +588,15 @@ export function HallEffectPanel({
     }
     setConfirmBulkDanger(false);
     const set = new Set(selectedCodes);
+    const nextMode: 0 | 1 | 2 = !draftRtEnabled ? 0 : draftContinuousRt ? 2 : 1;
     const updated = state.keys
       .filter((k) => set.has(k.keyCode))
       .map((k) => ({
         ...k,
-        mode: (draftRtEnabled ? 2 : 1) as 0 | 1 | 2,
+        mode: nextMode,
         actuationMm: draftActuation,
         rapidTriggerEnabled: draftRtEnabled,
+        continuousRt: draftRtEnabled && draftContinuousRt,
         rtPressMm: draftRtPress,
         rtReleaseMm: draftRtRelease,
         topDeadZoneMm: draftTopDz,
@@ -483,6 +610,7 @@ export function HallEffectPanel({
     if (!primarySelected) return;
     setDraftActuation(primarySelected.actuationMm);
     setDraftRtEnabled(primarySelected.rapidTriggerEnabled);
+    setDraftContinuousRt(primarySelected.continuousRt);
     setDraftRtPress(primarySelected.rtPressMm);
     setDraftRtRelease(primarySelected.rtReleaseMm);
     setDraftTopDz(primarySelected.topDeadZoneMm);
@@ -498,7 +626,11 @@ export function HallEffectPanel({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as HallEffectConfigBackupV1;
-      if (parsed.schemaVersion !== 1 || !parsed.config || !Array.isArray(parsed.config.keys)) {
+      if (
+        (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) ||
+        !parsed.config ||
+        !Array.isArray(parsed.config.keys)
+      ) {
         throw new Error('JSON 格式不匹配（需要 PulseHID 磁轴备份文件）');
       }
       onImportBackup(parsed);
@@ -513,22 +645,33 @@ export function HallEffectPanel({
   const selectedKeymapEntry =
     activeLayerEntries.find((e) => e.keyCode === primarySelected?.keyCode) ?? activeLayerEntries[0];
 
+  const boardMode =
+    subTab === 'lighting'
+      ? paintMode
+        ? 'perkey-rgb'
+        : 'lighting'
+      : subTab === 'keymap'
+        ? 'keymap'
+        : subTab === 'advanced' || subTab === 'macros'
+          ? 'advanced'
+          : 'trigger';
+
   return (
     <div className="panel-stack fade-in">
       {/* Header bar */}
       <div className="panel-header-bar">
         <div>
           <h2 className="panel-title">
-            {handle?.info.productName ?? 'Ace 68 Air-III'}
-            <VerificationBadge tier="verified" />
-            <span className="pill-tag">原生驱动</span>
+            {profile?.displayName ?? handle?.info.productName ?? 'Ace 68 Air-III'}
+            <VerificationBadge tier={verificationTier} />
+            <span className="pill-tag">原生 glw 旗舰</span>
             <span className="pill-tag">固件 {state.firmwareVersion ?? '-'}</span>
             <span className="pill-tag">{state.pollingRateHz} Hz</span>
           </h2>
           <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
             {handle
-              ? `${formatHex(handle.info.vendorId)}:${formatHex(handle.info.productId)} · 68 键磁轴`
-              : '68 键磁轴'}
+              ? `${formatHex(handle.info.vendorId)}:${formatHex(handle.info.productId)} · ${heCaps?.layoutName ?? `${state.keys.length} 键磁轴`}`
+              : `${state.keys.length} 键磁轴`}
             {state.buildDate ? ` · ${state.buildDate}` : ''}
           </p>
         </div>
@@ -545,7 +688,19 @@ export function HallEffectPanel({
               className={`seg-btn ${subTab === 'keymap' ? 'active' : ''}`}
               onClick={() => setSubTab('keymap')}
             >
-              改键与 Fn 层
+              改键与备份
+            </button>
+            <button
+              className={`seg-btn ${subTab === 'advanced' ? 'active' : ''}`}
+              onClick={() => setSubTab('advanced')}
+            >
+              高级按键
+            </button>
+            <button
+              className={`seg-btn ${subTab === 'macros' ? 'active' : ''}`}
+              onClick={() => setSubTab('macros')}
+            >
+              板载宏
             </button>
             <button
               className={`seg-btn ${subTab === 'lighting' ? 'active' : ''}`}
@@ -553,17 +708,11 @@ export function HallEffectPanel({
             >
               RGB 灯光
             </button>
-            <button
-              className={`seg-btn ${subTab === 'socd' ? 'active' : ''}`}
-              onClick={() => setSubTab('socd')}
-            >
-              SOCD 与备份
-            </button>
           </div>
           <button
             className="btn danger"
             disabled={busy || readOnly}
-            title="鼠标一键救场：将全部 68 键恢复为 1.50mm 并关闭 Rapid Trigger"
+            title="鼠标一键救场：将全部按键恢复为 1.50mm 并关闭 Rapid Trigger"
             onClick={onApplySafeTypingPreset}
           >
             🛟 1.5mm 急救
@@ -603,17 +752,22 @@ export function HallEffectPanel({
         </div>
       </div>
 
-      {/* Interactive 68-Key Board (shared across Trigger / Keymap / Lighting modes!) */}
+      {/* Interactive Parametric Board (60%/68%/75%/87%/99% shared across all 5 sub-tabs) */}
       <section className="card" style={{ padding: 14 }}>
         <div className="row" style={{ marginBottom: 10 }}>
           <span className="muted" style={{ fontSize: 12 }}>
             {subTab === 'trigger' &&
-              `已选 ${selectedCodes.length} 键 · 支持鼠标直接拖拽拉框批量选键，或按住 ⌘/Shift 点选`}
+              `已选 ${selectedCodes.length} 键 · 支持鼠标拖拽拉框批量选键，或按住 ⌘/Shift 点选`}
             {subTab === 'keymap' &&
               `当前编辑：${keymapLayer === 0 ? '基础层 (Layer 0)' : 'Fn 组合层 (Layer 1)'} · 点击任意键即可改键`}
+            {subTab === 'advanced' &&
+              `高级磁轴总览（SOCD / RS / LT / MT / TGL / DKS）· 点击任意键作为 Mod-Tap / Toggle / DKS 目标`}
+            {subTab === 'macros' &&
+              `点击任意键选中绑定目标（当前选中：[${primarySelected?.label ?? '-'}]）`}
             {subTab === 'lighting' &&
-              `实时灯光氛围预览 · 当前灯效：${KB_LIGHTING_EFFECTS.find((e) => e.id === state.lighting.effectId)?.name ?? '自定义'}`}
-            {subTab === 'socd' && '68 键物理布局预览（敲击实体键盘实时点亮）'}
+              (paintMode
+                ? `🖌 单键涂色画板进行中 · 单击或按住拖拽涂色（当前画笔 ${brushColor.toUpperCase()}）`
+                : `实时灯光氛围预览 · 当前灯效：${KB_LIGHTING_EFFECTS.find((e) => e.id === state.lighting.effectId)?.name ?? '自定义'}`)}
           </span>
           <div className="badge-row">
             {subTab === 'trigger' && (
@@ -625,7 +779,7 @@ export function HallEffectPanel({
                   选字母区
                 </button>
                 <button className="mini-chip" onClick={() => selectPreset('all')}>
-                  全选 68 键
+                  全选 {state.keys.length} 键
                 </button>
               </>
             )}
@@ -659,7 +813,7 @@ export function HallEffectPanel({
         </div>
 
         <HallEffectBoard
-          mode={subTab === 'lighting' ? 'lighting' : subTab === 'keymap' ? 'keymap' : 'trigger'}
+          mode={boardMode}
           theme={effectiveKbTheme}
           keys={state.keys}
           keymapEntries={activeLayerEntries}
@@ -672,10 +826,13 @@ export function HallEffectPanel({
                 }
               : state.lighting
           }
+          perKeyRgb={draftPerKeyRgb}
+          advanced={state.advanced}
           selectedCodes={selectedCodes}
           pressedCodes={pressedCodes}
           liveTravelMap={liveTrackingActive ? liveTravelMap : undefined}
           onChangeSelection={setSelectedCodes}
+          onPaintKey={handlePaintKey}
         />
       </section>
 
@@ -727,9 +884,9 @@ export function HallEffectPanel({
               ))}
             </div>
 
-            <label className="toggle-row" style={{ marginBottom: 12 }}>
+            <label className="toggle-row" style={{ marginBottom: 10 }}>
               <div>
-                <strong>Rapid Trigger（快速触发）</strong>
+                <strong>Rapid Trigger（快速触发 · mode=1）</strong>
                 <div className="muted" style={{ fontSize: 12 }}>抬起即重置、再按即触发，FPS 急停核心</div>
               </div>
               <input
@@ -738,6 +895,7 @@ export function HallEffectPanel({
                 disabled={readOnly || busy}
                 onChange={(e) => {
                   setDraftRtEnabled(e.target.checked);
+                  if (!e.target.checked) setDraftContinuousRt(false);
                   setTriggerDirty(true);
                 }}
               />
@@ -745,6 +903,22 @@ export function HallEffectPanel({
 
             {draftRtEnabled && (
               <>
+                <label className="toggle-row" style={{ marginBottom: 12 }}>
+                  <div>
+                    <strong>连续快速触发（Continuous RT · mode=2）</strong>
+                    <div className="muted" style={{ fontSize: 11 }}>首次触发后全程启用动态重置直至完全抬起</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draftContinuousRt}
+                    disabled={readOnly || busy}
+                    onChange={(e) => {
+                      setDraftContinuousRt(e.target.checked);
+                      setTriggerDirty(true);
+                    }}
+                  />
+                </label>
+
                 <div className="row">
                   <span className="muted">RT 按下 / 抬起灵敏度</span>
                   <strong>
@@ -879,259 +1053,284 @@ export function HallEffectPanel({
         </div>
       )}
 
-      {/* Sub-tab 2: Keymap & Fn Layer */}
+      {/* Sub-tab 2: Keymap & Fn Layer + JSON Backup */}
       {subTab === 'keymap' && primarySelected && (
-        <div className="grid-2 fade-in">
-          <section className="card">
-            <div className="row">
-              <h3 style={{ margin: 0 }}>层切换与当前键位</h3>
-              <div className="segmented-tabs">
-                <button
-                  className={`seg-btn ${keymapLayer === 0 ? 'active' : ''}`}
-                  onClick={() => setKeymapLayer(0)}
-                >
-                  基础层
-                </button>
-                <button
-                  className={`seg-btn ${keymapLayer === 1 ? 'active' : ''}`}
-                  onClick={() => setKeymapLayer(1)}
-                >
-                  Fn 组合层
-                </button>
-              </div>
-            </div>
-
-            <div className="row">
-              <span className="muted">当前选中物理键</span>
-              <strong>
-                {primarySelected.label}（PCB 槽位 #{primarySelected.matrixIndex}）
-              </strong>
-            </div>
-            <div className="row">
-              <span className="muted">当前映射结果</span>
-              <strong style={{ color: 'var(--accent-text)' }}>
-                {selectedKeymapEntry?.displayLabel ?? primarySelected.label}
-              </strong>
-            </div>
-
-            <button
-              className="btn"
-              style={{ marginTop: 8 }}
-              disabled={readOnly || busy}
-              onClick={() => onResetKeyToFactory(keymapLayer, primarySelected.matrixIndex)}
-            >
-              ↺ 一键恢复此键出厂默认（按 0x07 出厂表）
-            </button>
-          </section>
-
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>快捷改键（点击即写入板载）</h3>
-            {(['mac', 'fn', 'basic'] as const).map((cat) => (
-              <div key={cat} style={{ marginBottom: 12 }}>
-                <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
-                  {cat === 'mac' ? 'macOS 高频快捷键' : cat === 'fn' ? 'F 区与方向键' : '基础修饰键与功能键'}
-                </div>
-                <div className="pill-group">
-                  {KEYMAP_QUICK_PRESETS.filter((p) => p.category === cat).map((preset) => (
-                    <button
-                      key={preset.label}
-                      className="pill"
-                      disabled={readOnly || busy}
-                      onClick={() =>
-                        onSetKeyBinding(keymapLayer, primarySelected.matrixIndex, preset.rawBytes)
-                      }
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
+        <div className="panel-stack fade-in">
+          <div className="grid-2">
+            <section className="card">
+              <div className="row">
+                <h3 style={{ margin: 0 }}>层切换与当前键位</h3>
+                <div className="segmented-tabs">
+                  <button
+                    className={`seg-btn ${keymapLayer === 0 ? 'active' : ''}`}
+                    onClick={() => setKeymapLayer(0)}
+                  >
+                    基础层
+                  </button>
+                  <button
+                    className={`seg-btn ${keymapLayer === 1 ? 'active' : ''}`}
+                    onClick={() => setKeymapLayer(1)}
+                  >
+                    Fn 组合层
+                  </button>
                 </div>
               </div>
-            ))}
-          </section>
-        </div>
-      )}
 
-      {/* Sub-tab 3: RGB Lighting (24 Effects) */}
-      {subTab === 'lighting' && (
-        <div className="grid-2 fade-in">
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>24 种内置 RGB 灯效（即点即生效）</h3>
-            <div className="preset-grid">
-              {KB_LIGHTING_EFFECTS.map((eff) => (
-                <button
-                  key={eff.id}
-                  className={`preset-btn ${state.lighting.effectId === eff.id ? 'active' : ''}`}
-                  disabled={readOnly || busy}
-                  onClick={() => onSetLighting({ ...state.lighting, effectId: eff.id })}
-                >
-                  {eff.name}
-                </button>
-              ))}
-            </div>
-          </section>
+              <div className="row">
+                <span className="muted">当前选中物理键</span>
+                <strong>
+                  {primarySelected.label}（PCB 槽位 #{primarySelected.matrixIndex}）
+                </strong>
+              </div>
+              <div className="row">
+                <span className="muted">当前映射结果</span>
+                <strong style={{ color: 'var(--accent-text)' }}>
+                  {selectedKeymapEntry?.displayLabel ?? primarySelected.label}
+                </strong>
+              </div>
 
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>亮度、速度与自定义色彩</h3>
-
-            <div className="row">
-              <span className="muted">灯光亮度（松手生效）</span>
-              <strong>{draftBrightness ?? state.lighting.brightness}%</strong>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              disabled={readOnly || busy}
-              value={draftBrightness ?? state.lighting.brightness}
-              onChange={(e) => setDraftBrightness(Number(e.target.value))}
-              onPointerUp={() => {
-                if (draftBrightness !== null && draftBrightness !== state.lighting.brightness) {
-                  onSetLighting({ ...state.lighting, brightness: draftBrightness });
-                }
-                setDraftBrightness(null);
-              }}
-              onKeyUp={() => {
-                if (draftBrightness !== null && draftBrightness !== state.lighting.brightness) {
-                  onSetLighting({ ...state.lighting, brightness: draftBrightness });
-                }
-                setDraftBrightness(null);
-              }}
-              style={{ width: '100%', marginBottom: 14 }}
-            />
-
-            <div className="row">
-              <span className="muted">动画速度（松手生效）</span>
-              <strong>档位 {(draftSpeed ?? state.lighting.speed) + 1} / 5</strong>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={4}
-              step={1}
-              disabled={readOnly || busy}
-              value={draftSpeed ?? state.lighting.speed}
-              onChange={(e) => setDraftSpeed(Number(e.target.value))}
-              onPointerUp={() => {
-                if (draftSpeed !== null && draftSpeed !== state.lighting.speed) {
-                  onSetLighting({ ...state.lighting, speed: draftSpeed });
-                }
-                setDraftSpeed(null);
-              }}
-              onKeyUp={() => {
-                if (draftSpeed !== null && draftSpeed !== state.lighting.speed) {
-                  onSetLighting({ ...state.lighting, speed: draftSpeed });
-                }
-                setDraftSpeed(null);
-              }}
-              style={{ width: '100%', marginBottom: 14 }}
-            />
-
-            <div className="row">
-              <label style={{ cursor: 'pointer', fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  disabled={readOnly || busy}
-                  checked={!state.lighting.usePresetColor}
-                  onChange={(e) =>
-                    onSetLighting({ ...state.lighting, usePresetColor: !e.target.checked })
-                  }
-                  style={{ marginRight: 6 }}
-                />
-                使用自定义单色（关闭则用预设彩虹色盘）
-              </label>
-              <input
-                type="color"
+              <button
+                className="btn"
+                style={{ marginTop: 8 }}
                 disabled={readOnly || busy}
-                value={state.lighting.colorHex}
-                onChange={(e) =>
-                  onSetLighting({
-                    ...state.lighting,
-                    usePresetColor: false,
-                    colorHex: e.target.value,
-                  })
-                }
-                style={{ width: 34, height: 26, border: 'none', background: 'transparent', cursor: 'pointer' }}
-              />
-            </div>
+                onClick={() => onResetKeyToFactory(keymapLayer, primarySelected.matrixIndex)}
+              >
+                ↺ 一键恢复此键出厂默认（按 0x07 出厂表）
+              </button>
+            </section>
 
-            <div className="swatch-row">
-              {COLOR_SWATCHES.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  className={`color-swatch ${state.lighting.colorHex.toLowerCase() === hex ? 'active' : ''}`}
-                  style={{ background: hex }}
-                  disabled={readOnly || busy}
-                  onClick={() =>
-                    onSetLighting({ ...state.lighting, usePresetColor: false, colorHex: hex })
-                  }
-                />
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>快捷改键（点击即写入板载）</h3>
+              {(['mac', 'fn', 'basic'] as const).map((cat) => (
+                <div key={cat} style={{ marginBottom: 12 }}>
+                  <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+                    {cat === 'mac' ? 'macOS 高频快捷键' : cat === 'fn' ? 'F 区与方向键' : '基础修饰键与功能键'}
+                  </div>
+                  <div className="pill-group">
+                    {KEYMAP_QUICK_PRESETS.filter((p) => p.category === cat).map((preset) => (
+                      <button
+                        key={preset.label}
+                        className="pill"
+                        disabled={readOnly || busy}
+                        onClick={() =>
+                          onSetKeyBinding(keymapLayer, primarySelected.matrixIndex, preset.rawBytes)
+                        }
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
+            </section>
+          </div>
+
+          <section className="card">
+            <div className="row" style={{ marginBottom: 4 }}>
+              <h3 style={{ margin: 0 }}>全键磁轴配置 JSON 备份与恢复（v2）</h3>
+              <div className="badge-row">
+                <button className="btn" onClick={onExportBackup}>
+                  导出配置 JSON
+                </button>
+                <label
+                  className="btn primary"
+                  style={{
+                    opacity: readOnly || busy ? 0.45 : 1,
+                    pointerEvents: readOnly || busy ? 'none' : 'auto',
+                  }}
+                >
+                  导入并恢复 JSON
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleFileImport}
+                  />
+                </label>
+              </div>
             </div>
+            <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+              完整包含全键触发行程、RT、死区、单键 RGB 配色、侧边灯箱与板载宏快照（向后兼容 v0.1/v0.2 备份）。
+            </p>
+            {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
           </section>
         </div>
       )}
 
-      {/* Sub-tab 4: SOCD & JSON Backup */}
-      {subTab === 'socd' && (
-        <div className="grid-2 fade-in">
-          <section className="card">
-            <div className="row">
-              <h3 style={{ margin: 0 }}>SOCD 急停配对</h3>
-              <span className="badge warn">预设保存 · 待实机核对 SOCD 写字节</span>
-            </div>
-            {state.socdPairs.map((pair) => (
-              <div className="row" key={pair.id}>
-                <code>
-                  {pair.keyA} ↔ {pair.keyB}
-                </code>
-                <select
-                  className="btn"
-                  value={pair.mode}
-                  onChange={(e) =>
-                    onUpdateSocdPairs(
-                      state.socdPairs.map((p) =>
-                        p.id === pair.id
-                          ? { ...p, mode: e.target.value as SocdPairConfig['mode'] }
-                          : p,
-                      ),
-                    )
-                  }
-                >
-                  <option value="last-input">后输入优先（Last Input）</option>
-                  <option value="neutral">同时按下回中（Neutral）</option>
-                  <option value="first-priority">先输入优先</option>
-                </select>
-              </div>
-            ))}
-          </section>
+      {/* Sub-tab 3: True Hardware Advanced Keys */}
+      {subTab === 'advanced' && (
+        <AdvancedKeysPanel
+          state={state}
+          primarySelected={primarySelected}
+          readOnly={readOnly}
+          busy={busy}
+          onSavePair={onSavePairBinding}
+          onSaveModTap={onSaveModTapBinding}
+          onSaveToggle={onSaveToggleBinding}
+          onSaveDks={onSaveDksBinding}
+          onRemoveBinding={onRemoveAdvancedBinding}
+        />
+      )}
 
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>68 键磁轴配置 JSON 备份与恢复</h3>
-            <p className="muted">导出全部 68 键行程、RT、死区与 Mac 模式快照，随时一键恢复。</p>
-            {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
-            <div className="badge-row" style={{ marginTop: 12 }}>
-              <button className="btn" onClick={onExportBackup}>
-                导出配置 JSON
-              </button>
-              <label
-                className="btn primary"
-                style={{
-                  opacity: readOnly || busy ? 0.45 : 1,
-                  pointerEvents: readOnly || busy ? 'none' : 'auto',
+      {/* Sub-tab 4: 16-Slot Onboard Macros */}
+      {subTab === 'macros' && (
+        <MacroEditorPanel
+          state={state}
+          primarySelected={primarySelected}
+          supportsMouseMacro={Boolean(heCaps?.supportsMouseMacro)}
+          readOnly={readOnly}
+          busy={busy}
+          onSaveMacros={onSaveMacros}
+          onBindMacroToKey={onBindMacroToKey}
+        />
+      )}
+
+      {/* Sub-tab 5: RGB Lighting (24 Effects + Per-Key RGB Painter + Side Light-Box) */}
+      {subTab === 'lighting' && (
+        <div className="fade-in">
+          <div className="grid-2">
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>24 种内置 RGB 灯效（即点即生效）</h3>
+              <div className="preset-grid">
+                {KB_LIGHTING_EFFECTS.map((eff) => (
+                  <button
+                    key={eff.id}
+                    className={`preset-btn ${state.lighting.effectId === eff.id ? 'active' : ''}`}
+                    disabled={readOnly || busy}
+                    onClick={() => onSetLighting({ ...state.lighting, effectId: eff.id })}
+                  >
+                    {eff.name}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>主背光亮度、速度与色彩</h3>
+
+              <div className="row">
+                <span className="muted">灯光亮度（松手生效）</span>
+                <strong>{draftBrightness ?? state.lighting.brightness}%</strong>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                disabled={readOnly || busy}
+                value={draftBrightness ?? state.lighting.brightness}
+                onChange={(e) => setDraftBrightness(Number(e.target.value))}
+                onPointerUp={() => {
+                  if (draftBrightness !== null && draftBrightness !== state.lighting.brightness) {
+                    onSetLighting({ ...state.lighting, brightness: draftBrightness });
+                  }
+                  setDraftBrightness(null);
                 }}
-              >
-                导入并恢复 JSON
+                onKeyUp={() => {
+                  if (draftBrightness !== null && draftBrightness !== state.lighting.brightness) {
+                    onSetLighting({ ...state.lighting, brightness: draftBrightness });
+                  }
+                  setDraftBrightness(null);
+                }}
+                style={{ width: '100%', marginBottom: 14 }}
+              />
+
+              <div className="row">
+                <span className="muted">动画速度（松手生效）</span>
+                <strong>档位 {(draftSpeed ?? state.lighting.speed) + 1} / 5</strong>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={4}
+                step={1}
+                disabled={readOnly || busy}
+                value={draftSpeed ?? state.lighting.speed}
+                onChange={(e) => setDraftSpeed(Number(e.target.value))}
+                onPointerUp={() => {
+                  if (draftSpeed !== null && draftSpeed !== state.lighting.speed) {
+                    onSetLighting({ ...state.lighting, speed: draftSpeed });
+                  }
+                  setDraftSpeed(null);
+                }}
+                onKeyUp={() => {
+                  if (draftSpeed !== null && draftSpeed !== state.lighting.speed) {
+                    onSetLighting({ ...state.lighting, speed: draftSpeed });
+                  }
+                  setDraftSpeed(null);
+                }}
+                style={{ width: '100%', marginBottom: 14 }}
+              />
+
+              <div className="row">
+                <label style={{ cursor: 'pointer', fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    disabled={readOnly || busy}
+                    checked={!state.lighting.usePresetColor}
+                    onChange={(e) =>
+                      onSetLighting({ ...state.lighting, usePresetColor: !e.target.checked })
+                    }
+                    style={{ marginRight: 6 }}
+                  />
+                  使用自定义单色（关闭则用预设彩虹色盘）
+                </label>
                 <input
-                  type="file"
-                  accept="application/json,.json"
-                  style={{ display: 'none' }}
-                  onChange={handleFileImport}
+                  type="color"
+                  disabled={readOnly || busy}
+                  value={state.lighting.colorHex}
+                  onChange={(e) =>
+                    onSetLighting({
+                      ...state.lighting,
+                      usePresetColor: false,
+                      colorHex: e.target.value,
+                    })
+                  }
+                  style={{ width: 34, height: 26, border: 'none', background: 'transparent', cursor: 'pointer' }}
                 />
-              </label>
-            </div>
-          </section>
+              </div>
+
+              <div className="swatch-row">
+                {COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    className={`color-swatch ${state.lighting.colorHex.toLowerCase() === hex ? 'active' : ''}`}
+                    style={{ background: hex }}
+                    disabled={readOnly || busy}
+                    onClick={() =>
+                      onSetLighting({ ...state.lighting, usePresetColor: false, colorHex: hex })
+                    }
+                  />
+                ))}
+              </div>
+            </section>
+          </div>
+
+          <PerKeyRgbEditor
+            keys={state.keys}
+            paintMode={paintMode}
+            brushColor={brushColor}
+            liveRamPreview={liveRamPreview}
+            perKeyDirty={perKeyDirty}
+            supportsSideLight={Boolean(heCaps?.supportsSideLight)}
+            sideLight={state.lighting.sideLight}
+            readOnly={readOnly}
+            busy={busy}
+            onTogglePaintMode={setPaintMode}
+            onChangeBrushColor={setBrushColor}
+            onToggleLiveRamPreview={setLiveRamPreview}
+            onApplyZonePreset={handleApplyZonePreset}
+            onSavePerKeyRgb={() => {
+              onSavePerKeyRgb(draftPerKeyRgb);
+              setPerKeyDirty(false);
+            }}
+            onDiscardPerKeyRgb={() => {
+              setDraftPerKeyRgb(state.perKeyRgb ?? {});
+              setPerKeyDirty(false);
+            }}
+            onSetSideLighting={onSetSideLighting}
+          />
         </div>
       )}
 

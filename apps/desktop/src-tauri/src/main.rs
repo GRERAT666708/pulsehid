@@ -4,12 +4,14 @@ mod app_watcher;
 mod bluetooth;
 mod hid_bridge;
 mod monitor;
+mod pointer_ergo;
 mod scenes;
 mod tray;
 
 use app_watcher::AutoSceneState;
 use hid_bridge::HidBridgeState;
 use monitor::MonitorState;
+use pointer_ergo::PointerErgoState;
 use tauri::{Emitter, Manager, Theme, WebviewWindow, WindowEvent};
 
 #[tauri::command]
@@ -32,6 +34,7 @@ fn main() {
         .manage(HidBridgeState::default())
         .manage(MonitorState::default())
         .manage(AutoSceneState::default())
+        .manage(PointerErgoState::default())
         .setup(|app| {
             tray::setup_tray(app)?;
             monitor::spawn_background_monitor(app.handle().clone());
@@ -72,6 +75,10 @@ fn main() {
             app_watcher::macos_list_running_apps,
             app_watcher::macos_get_frontmost_app,
             app_watcher::auto_scene_set_config,
+            pointer_ergo::macos_pointer_get_status,
+            pointer_ergo::macos_pointer_set_config,
+            pointer_ergo::macos_pointer_request_accessibility,
+            pointer_ergo::macos_pointer_restore_default,
             tray::tray_update_battery,
             tray::autostart_get_enabled,
             tray::autostart_set_enabled,

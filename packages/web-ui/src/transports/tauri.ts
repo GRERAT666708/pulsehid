@@ -308,6 +308,7 @@ export interface AppSceneRuleDto {
   scene_id: string;
   mouse_dpi_stage: number;
   keyboard_profile_index: number;
+  disable_pointer_accel: boolean | null;
   enabled: boolean;
 }
 
@@ -316,6 +317,7 @@ export interface AutoSceneConfigDto {
   default_scene_id: string | null;
   default_mouse_dpi_stage: number | null;
   default_keyboard_profile_index: number | null;
+  default_disable_pointer_accel: boolean | null;
   rules: AppSceneRuleDto[];
 }
 
@@ -354,4 +356,43 @@ export async function subscribeFrontmostApp(
 ): Promise<UnlistenFn | null> {
   if (!isTauriRuntime()) return null;
   return listen<FrontmostAppEventDto>('frontmost-app-changed', (ev) => handler(ev.payload));
+}
+
+export interface PointerErgoConfigDto {
+  disable_pointer_accel: boolean;
+  pointer_speed: number | null;
+  reverse_mouse_wheel: boolean;
+  reverse_horizontal_wheel: boolean;
+  wheel_lines_multiplier: number;
+}
+
+export interface PointerErgoStatusDto {
+  supported: boolean;
+  config: PointerErgoConfigDto;
+  current_accel_value: number | null;
+  original_accel_value: number | null;
+  effective_accel_disabled: boolean;
+  app_override_active: boolean | null;
+  accessibility_granted: boolean;
+  scroll_tap_running: boolean;
+}
+
+export async function getMacPointerStatus(): Promise<PointerErgoStatusDto | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PointerErgoStatusDto>('macos_pointer_get_status');
+}
+
+export async function setMacPointerConfig(
+  config: PointerErgoConfigDto,
+): Promise<PointerErgoStatusDto> {
+  return invoke<PointerErgoStatusDto>('macos_pointer_set_config', { config });
+}
+
+export async function requestMacAccessibility(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('macos_pointer_request_accessibility');
+}
+
+export async function restoreMacPointerDefault(): Promise<PointerErgoStatusDto> {
+  return invoke<PointerErgoStatusDto>('macos_pointer_restore_default');
 }

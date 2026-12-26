@@ -1,6 +1,6 @@
 cask "pulsehid" do
-  version "0.1.0"
-  sha256 "9e2791d2202b970b6e3ad58ec8125880dc0cc1e7a07091b2572de2ae6b8a68ac"
+  version "0.3.0"
+  sha256 "fd3d11bb71d71426709f2681cf89aea80990667530226db229daa33125241f5a"
 
   url "https://github.com/GRERAT666708/pulsehid/releases/download/v#{version}/PulseHID_#{version}_universal.dmg"
   name "PulseHID"

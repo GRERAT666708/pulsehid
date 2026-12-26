@@ -42,15 +42,23 @@ if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>
 fi
 
 echo "==> [4/6] Building & signing Universal macOS App + DMG..."
-export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"
-pnpm --filter @pulsehid/desktop tauri build --target universal-apple-darwin --bundles app,dmg
+APP_VERSION="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+if [[ -z "$APP_VERSION" ]]; then
+  echo "ERROR: Could not read version from apps/desktop/src-tauri/tauri.conf.json" >&2
+  exit 1
+fi
+echo "Target release version: $APP_VERSION"
 
 BUNDLE_DIR="apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle"
 APP_PATH="$BUNDLE_DIR/macos/PulseHID.app"
-DMG_PATH="$(ls -1 "$BUNDLE_DIR"/dmg/PulseHID_*_universal.dmg | head -n 1)"
+DMG_PATH="$BUNDLE_DIR/dmg/PulseHID_${APP_VERSION}_universal.dmg"
+rm -f "$DMG_PATH"
+
+export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"
+pnpm --filter @pulsehid/desktop tauri build --target universal-apple-darwin --bundles app,dmg
 
 if [[ ! -d "$APP_PATH" || ! -f "$DMG_PATH" ]]; then
-  echo "ERROR: Expected Universal App or DMG not found under $BUNDLE_DIR" >&2
+  echo "ERROR: Expected Universal App or DMG not found: $DMG_PATH" >&2
   exit 1
 fi
 

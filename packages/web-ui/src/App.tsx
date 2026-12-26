@@ -3,6 +3,7 @@ import {
   formatBytes,
   formatHex,
   MockHidDeviceHandle,
+  type DksActionSlot,
   type DpiStage,
   type HallEffectConfigBackupV1,
   type HallEffectConfigState,
@@ -10,24 +11,40 @@ import {
   type HidDeviceHandle,
   type JointSceneConfig,
   type KeyboardLightingState,
+  type KeyboardSideLightingState,
+  type KeyPairBindingKind,
+  type MchoseActionBytes,
   type MouseButtonMapping,
   type MouseConfigBackupV1,
   type MouseConfigState,
+  type OnboardMacroMode,
+  type OnboardMacroSlot,
   type ProtocolLogEntry,
-  type SocdPairConfig,
+  type SocdPriority,
   type VerificationTier,
 } from '@pulsehid/hid-core';
 import {
   ACE68_PHYSICAL_LAYOUT,
   CMD_KB_DEVICE_INFO,
   CMD_KB_FACTORY_KEYMAP,
+  CMD_KB_LIVE_KEY_COLORS,
+  CMD_KB_READ_DKS,
+  CMD_KB_READ_KEY_COLORS,
   CMD_KB_READ_KEYMAP,
+  CMD_KB_READ_MACROS,
+  CMD_KB_READ_MOD_TAP,
   CMD_KB_READ_PROFILES,
   CMD_KB_READ_SETTINGS,
+  CMD_KB_READ_TOGGLE,
   CMD_KB_READ_TRIGGER,
+  CMD_KB_WRITE_DKS,
+  CMD_KB_WRITE_KEY_COLORS,
   CMD_KB_WRITE_KEYMAP,
+  CMD_KB_WRITE_MACROS,
+  CMD_KB_WRITE_MOD_TAP,
   CMD_KB_WRITE_PROFILES,
   CMD_KB_WRITE_SETTINGS,
+  CMD_KB_WRITE_TOGGLE,
   CMD_KB_WRITE_TRIGGER,
   CMD_READ_BATTERY,
   CMD_READ_FULL_CONFIG,
@@ -38,7 +55,9 @@ import {
   decodeInvertedPayload,
   DEVICE_MAGIC,
   encodeInvertedPayload,
+  encodeMacroRegion,
   encodeTriggerRecord,
+  findUnsupportedQhwDevice,
   formatKeyEntryLabel,
   getAllSupportedKeyboardFilters,
   getAllSupportedMouseFilters,
@@ -62,10 +81,14 @@ import {
   applyCustomJointScene,
   getAutostartEnabled,
   getMacFrontmostApp,
+  getMacPointerStatus,
   getMonitorTelemetry,
   isTauriRuntime,
   listMacBluetoothBatteries,
+  requestMacAccessibility,
+  restoreMacPointerDefault,
   setAutostartEnabled,
+  setMacPointerConfig,
   setNativeWindowTheme,
   subscribeFrontmostApp,
   subscribeTelemetry,
@@ -73,6 +96,8 @@ import {
   TauriHidTransport,
   updateMacTrayBattery,
   type BluetoothBatteryInfo,
+  type PointerErgoConfigDto,
+  type PointerErgoStatusDto,
   type RunningAppInfoDto,
   type TelemetrySnapshotDto,
 } from './transports/tauri.js';
@@ -82,6 +107,7 @@ import { BridgedKeyboardPanel } from './components/keyboard/BridgedKeyboardPanel
 import { ToastStack, type ToastItem } from './components/common/ToastStack.js';
 import { WriteUnlockModal } from './components/common/WriteUnlockModal.js';
 import { DeviceReportModal } from './components/common/DeviceReportModal.js';
+import { PointerErgoPanel } from './components/common/PointerErgoPanel.js';
 import {
   AutoScenePanel,
   buildAutoSceneDto,
@@ -89,11 +115,12 @@ import {
 } from './components/common/AutoScenePanel.js';
 import './styles.css';
 
-type ActiveSection = 'mouse' | 'keyboard' | 'autoscene' | 'inspector';
+type ActiveSection = 'mouse' | 'keyboard' | 'pointer' | 'autoscene' | 'inspector';
 type ThemePreference = 'system' | 'light' | 'dark';
 
 const SCENES_STORAGE_KEY = 'pulsehid-joint-scenes-v1';
 const AUTO_SCENES_STORAGE_KEY = 'pulsehid-auto-scenes-v1';
+const POINTER_ERGO_STORAGE_KEY = 'pulsehid-pointer-ergo-v1';
 const THEME_STORAGE_KEY = 'pulsehid-theme-pref-v1';
 
 const DEFAULT_AUTO_SCENE_STATE: AutoSceneUiState = {
@@ -200,6 +227,8 @@ function createVirtualAce68Handle(): MockHidDeviceHandle {
   const settings = new Uint8Array(256);
   for (let p = 0; p < 4; p++) {
     settings[p * 64 + 1] = 0x02; // Mac mode ON
+    settings[p * 64 + 2] = 0xaa;
+    settings[p * 64 + 3] = 0xbb;
     settings[p * 64 + 4] = 0x01; // 8000 Hz
     settings[p * 64 + 5] = 10;
     settings[p * 64 + 8] = 6; // Horizontal Wave
@@ -209,6 +238,14 @@ function createVirtualAce68Handle(): MockHidDeviceHandle {
     settings[p * 64 + 14] = 59;
     settings[p * 64 + 15] = 130;
     settings[p * 64 + 16] = 246;
+    // Side Light-Box defaults (bytes 24..31)
+    settings[p * 64 + 24] = 0;
+    settings[p * 64 + 25] = 80;
+    settings[p * 64 + 26] = 2;
+    settings[p * 64 + 27] = 1;
+    settings[p * 64 + 29] = 56;
+    settings[p * 64 + 30] = 189;
+    settings[p * 64 + 31] = 248;
   }
 
   const factoryKeymap = new Uint8Array(384);
@@ -234,7 +271,8 @@ function createVirtualAce68Handle(): MockHidDeviceHandle {
       const isFpsProfile = p === 1;
       const rec = encodeTriggerRecord({
         switchType: 0,
-        mode: isWasd && isFpsProfile ? 2 : 1,
+        mode: isWasd && isFpsProfile ? 2 : isWasd ? 1 : 0,
+        priority: 0,
         actuationMm: isFpsProfile && isWasd ? 0.2 : isWasd ? 0.35 : 1.5,
         rtPressMm: 0.15,
         rtReleaseMm: 0.15,
@@ -244,6 +282,13 @@ function createVirtualAce68Handle(): MockHidDeviceHandle {
       triggers.set(rec, p * 1024 + k.defaultMatrixIndex * 8);
     }
   }
+
+  const keyColors = new Uint8Array(2048);
+  const dksMem = new Uint8Array(3072);
+  const mtMem = new Uint8Array(1024);
+  const toggleMem = new Uint8Array(512);
+  const macroMem = new Uint8Array(8192);
+  macroMem.set(encodeMacroRegion([], 8192), 0);
 
   return new MockHidDeviceHandle(
     {
@@ -278,6 +323,18 @@ function createVirtualAce68Handle(): MockHidDeviceHandle {
       else if (cmd === CMD_KB_WRITE_KEYMAP) customKeymap.set(tx.subarray(8, 8 + len), off);
       else if (cmd === CMD_KB_READ_TRIGGER) reply.set(triggers.subarray(off, off + len), 8);
       else if (cmd === CMD_KB_WRITE_TRIGGER) triggers.set(tx.subarray(8, 8 + len), off);
+      else if (cmd === CMD_KB_READ_KEY_COLORS) reply.set(keyColors.subarray(off, off + len), 8);
+      else if (cmd === CMD_KB_WRITE_KEY_COLORS) keyColors.set(tx.subarray(8, 8 + len), off);
+      else if (cmd === CMD_KB_LIVE_KEY_COLORS) {
+        // RAM preview acknowledged
+      } else if (cmd === CMD_KB_READ_DKS) reply.set(dksMem.subarray(off, off + len), 8);
+      else if (cmd === CMD_KB_WRITE_DKS) dksMem.set(tx.subarray(8, 8 + len), off);
+      else if (cmd === CMD_KB_READ_MOD_TAP) reply.set(mtMem.subarray(off, off + len), 8);
+      else if (cmd === CMD_KB_WRITE_MOD_TAP) mtMem.set(tx.subarray(8, 8 + len), off);
+      else if (cmd === CMD_KB_READ_TOGGLE) reply.set(toggleMem.subarray(off, off + len), 8);
+      else if (cmd === CMD_KB_WRITE_TOGGLE) toggleMem.set(tx.subarray(8, 8 + len), off);
+      else if (cmd === CMD_KB_READ_MACROS) reply.set(macroMem.subarray(off, off + len), 8);
+      else if (cmd === CMD_KB_WRITE_MACROS) macroMem.set(tx.subarray(8, 8 + len), off);
 
       reply[3] = computePacketChecksum(reply);
       return { reportId: 0, data: reply };
@@ -351,14 +408,17 @@ export function App() {
 
   const [autoSceneState, setAutoSceneState] = useState<AutoSceneUiState>(loadSavedAutoSceneState);
   const [frontmostApp, setFrontmostApp] = useState<RunningAppInfoDto | null>(null);
+  const [pointerErgoStatus, setPointerErgoStatus] = useState<PointerErgoStatusDto | null>(null);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
 
   const mouseSessionRef = useRef<ResolvedMouseSession | null>(null);
+  const mouseConfigRef = useRef<MouseConfigState | null>(null);
   const keyboardHandleRef = useRef<HidDeviceHandle | null>(null);
   const keyboardStateRef = useRef<HallEffectConfigState | null>(null);
   const readOnlyRef = useRef(readOnly);
   mouseSessionRef.current = mouseSession;
+  mouseConfigRef.current = mouseConfig;
   keyboardHandleRef.current = keyboardHandle;
   keyboardStateRef.current = keyboardState;
   readOnlyRef.current = readOnly;
@@ -388,6 +448,8 @@ export function App() {
   };
 
   const [scenes, setScenes] = useState<JointSceneConfig[]>(loadSavedScenes);
+  const scenesRef = useRef<JointSceneConfig[]>(scenes);
+  scenesRef.current = scenes;
   const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
   const [editingSceneId, setEditingSceneId] = useState<string | null>(null);
 
@@ -513,13 +575,21 @@ export function App() {
 
         if (resolved.kind === 'native-hall-effect') {
           setBridgedKbState(null);
+          const kbTier: VerificationTier =
+            resolved.adapter.profile.verificationTier ?? resolved.tier;
+          if (kbTier !== 'verified') {
+            setReadOnly(true);
+          }
           const st = await resolved.adapter.readConfig(handle, {
             readOnly: true,
             onLog: appendLog,
           });
           setKeyboardState(st);
           if (!silent) {
-            pushToast('success', `已连接 ${handle.info.productName}（Profile ${st.activeProfile + 1}）`);
+            pushToast(
+              'success',
+              `已连接 ${resolved.adapter.profile.displayName}（Profile ${st.activeProfile + 1}${kbTier !== 'verified' ? ' · 同家族默认只读保护' : ''}）`,
+            );
           }
         } else {
           setKeyboardState(null);
@@ -555,6 +625,13 @@ export function App() {
         const bestKb = await selectBestKeyboardSession(allHandles);
         if (bestKb) {
           await bindAndReadKeyboard(bestKb.handle, silent, bestKb);
+        } else if (!silent) {
+          const qhw = allHandles
+            .map((h) => findUnsupportedQhwDevice(h.info.vendorId, h.info.productId))
+            .find((d) => Boolean(d));
+          if (qhw) {
+            pushToast('warn', `${qhw.displayName}：${qhw.reason}`);
+          }
         }
       } catch {
         // ignore silent discovery errors
@@ -575,6 +652,40 @@ export function App() {
     getAutostartEnabled().then(setAutostart).catch(() => {});
     getMonitorTelemetry(false).then(setTelemetry).catch(() => {});
     getMacFrontmostApp().then(setFrontmostApp).catch(() => {});
+    getMacPointerStatus()
+      .then(async (initial) => {
+        if (!initial) return;
+        setPointerErgoStatus(initial);
+        try {
+          const savedRaw = localStorage.getItem(POINTER_ERGO_STORAGE_KEY);
+          if (savedRaw) {
+            const saved = JSON.parse(savedRaw) as PointerErgoConfigDto;
+            // Only auto-restore scroll tap if Accessibility permission is currently granted
+            const safeCfg: PointerErgoConfigDto = {
+              disable_pointer_accel: Boolean(saved.disable_pointer_accel),
+              pointer_speed: typeof saved.pointer_speed === 'number' ? saved.pointer_speed : null,
+              reverse_mouse_wheel: initial.accessibility_granted && Boolean(saved.reverse_mouse_wheel),
+              reverse_horizontal_wheel:
+                initial.accessibility_granted && Boolean(saved.reverse_horizontal_wheel),
+              wheel_lines_multiplier: initial.accessibility_granted
+                ? Math.max(1, Math.min(5, Number(saved.wheel_lines_multiplier) || 1))
+                : 1,
+            };
+            if (
+              safeCfg.disable_pointer_accel ||
+              safeCfg.reverse_mouse_wheel ||
+              safeCfg.reverse_horizontal_wheel ||
+              safeCfg.wheel_lines_multiplier > 1
+            ) {
+              const applied = await setMacPointerConfig(safeCfg);
+              setPointerErgoStatus(applied);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
     subscribeTelemetry((snap) => setTelemetry(snap))
       .then((fn) => {
         unlistenTelemetry = fn;
@@ -586,17 +697,18 @@ export function App() {
         setActiveSceneId(ev.matched_scene_id);
         // Also switch unlocked bridged OpenMouse mice (which live in TS rather than Rust monitor.rs)
         const curSession = mouseSessionRef.current;
+        const curMouseCfg = mouseConfigRef.current;
         if (!readOnlyRef.current && curSession?.kind === 'openmouse-bridge') {
-          const matchedScene = scenes.find((s) => s.id === ev.matched_scene_id);
-          if (matchedScene && mouseConfig) {
+          const matchedScene = scenesRef.current.find((s) => s.id === ev.matched_scene_id);
+          if (matchedScene && curMouseCfg) {
             curSession.adapter
               .setDpiConfig(
                 curSession.handle,
                 {
                   wiredDpiStage: matchedScene.mouseDpiStage,
                   wirelessDpiStage: matchedScene.mouseDpiStage,
-                  dpiStageCount: mouseConfig.dpiStageCount,
-                  dpiStages: mouseConfig.dpiStages,
+                  dpiStageCount: curMouseCfg.dpiStageCount,
+                  dpiStages: curMouseCfg.dpiStages,
                 },
                 { readOnly: false, onLog: appendLog },
               )
@@ -613,7 +725,7 @@ export function App() {
       unlistenTelemetry?.();
       unlistenFrontmost?.();
     };
-  }, [appendLog, mouseConfig, runtimeKind, scenes]);
+  }, [appendLog, runtimeKind]);
 
   // Sync macOS NSWorkspace auto-scene rules + per-device read-only guard to Rust backend
   useEffect(() => {
@@ -985,7 +1097,7 @@ export function App() {
   const handleApplySafeTyping = () => {
     if (!keyboardHandle || !keyboardState) return;
     const adapter = getKeyboardAdapter(keyboardHandle);
-    runAction('已恢复全部 68 键为 1.50mm 安全打字档', async () => {
+    runAction(`已恢复全部 ${keyboardState.keys.length} 键为 1.50mm 安全打字档`, async () => {
       const next = await adapter.applySafeTypingPreset(keyboardHandle, keyboardState, {
         readOnly,
         onLog: appendLog,
@@ -1057,10 +1169,246 @@ export function App() {
     });
   };
 
-  const handleUpdateSocdPairs = (pairs: SocdPairConfig[]) => {
-    if (!keyboardState) return;
-    setKeyboardState({ ...keyboardState, socdPairs: pairs });
-    pushToast('info', 'SOCD 预设已更新');
+  const handleUpdatePointerErgoConfig = async (next: PointerErgoConfigDto) => {
+    setBusy(true);
+    try {
+      const updated = await setMacPointerConfig(next);
+      setPointerErgoStatus(updated);
+      try {
+        localStorage.setItem(POINTER_ERGO_STORAGE_KEY, JSON.stringify(updated.config));
+      } catch {
+        // ignore
+      }
+      pushToast('success', 'macOS 鼠标手感设置已实时生效');
+    } catch (err) {
+      pushToast('warn', String(err));
+      getMacPointerStatus().then((st) => st && setPointerErgoStatus(st)).catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestAccessibility = async () => {
+    try {
+      const trusted = await requestMacAccessibility();
+      const st = await getMacPointerStatus();
+      if (st) setPointerErgoStatus(st);
+      pushToast(
+        trusted ? 'success' : 'info',
+        trusted
+          ? 'macOS 辅助功能已授权，现在可开启独立鼠标滚轮反转'
+          : '已打开系统设置 → 辅助功能，请勾选 PulseHID 后点击「重新检测」',
+      );
+    } catch (err) {
+      pushToast('error', String(err));
+    }
+  };
+
+  const handleRestorePointerDefault = async () => {
+    setBusy(true);
+    try {
+      const st = await restoreMacPointerDefault();
+      setPointerErgoStatus(st);
+      try {
+        localStorage.removeItem(POINTER_ERGO_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      pushToast('info', '已恢复 macOS 原始鼠标加速曲线并停止滚轮反转');
+    } catch (err) {
+      pushToast('error', String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetSideLighting = (sideLight: KeyboardSideLightingState) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction('侧边灯箱设置已更新', async () => {
+      const nextRaw = await adapter.setSideLighting(
+        keyboardHandle,
+        keyboardState.activeProfile,
+        keyboardState.rawSettingsBlock,
+        sideLight,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState({
+        ...keyboardState,
+        lighting: { ...keyboardState.lighting, sideLight },
+        rawSettingsBlock: nextRaw,
+      });
+    });
+  };
+
+  const handlePreviewLivePerKeyRgb = (perKeyRgb: Record<number, string>) => {
+    if (!keyboardHandle || !keyboardState || readOnly) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    const maxSlot = keyboardState.keys.reduce((m, k) => Math.max(m, k.matrixIndex), 67);
+    adapter
+      .previewLivePerKeyRgb(keyboardHandle, perKeyRgb, maxSlot, { readOnly: false, onLog: appendLog })
+      .catch(() => {});
+  };
+
+  const handleSavePerKeyRgb = (perKeyRgb: Record<number, string>) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    const maxSlot = keyboardState.keys.reduce((m, k) => Math.max(m, k.matrixIndex), 67);
+    runAction('单键自定义 RGB 已写入板载并切入自定义光效', async () => {
+      const nextColorBlock = await adapter.writePerKeyRgb(
+        keyboardHandle,
+        keyboardState.activeProfile,
+        perKeyRgb,
+        keyboardState.rawKeyColorsBlock,
+        maxSlot,
+        { readOnly, onLog: appendLog },
+      );
+      const nextLighting: KeyboardLightingState = { ...keyboardState.lighting, effectId: 0 };
+      const nextRawSettings = await adapter.setLighting(
+        keyboardHandle,
+        keyboardState.activeProfile,
+        keyboardState.rawSettingsBlock,
+        nextLighting,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState({
+        ...keyboardState,
+        lighting: nextLighting,
+        perKeyRgb,
+        rawKeyColorsBlock: nextColorBlock,
+        rawSettingsBlock: nextRawSettings,
+      });
+    });
+  };
+
+  const handleSavePairBinding = (
+    kind: KeyPairBindingKind,
+    keyAMatrix: number,
+    keyBMatrix: number,
+    socdPriority: SocdPriority,
+  ) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction(`已写入硬件 ${kind.toUpperCase()} 双键配对`, async () => {
+      const next = await adapter.savePairBinding(
+        keyboardHandle,
+        keyboardState,
+        kind,
+        keyAMatrix,
+        keyBMatrix,
+        socdPriority,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState(next);
+    });
+  };
+
+  const handleSaveModTapBinding = (
+    matrixIndex: number,
+    tapAction: MchoseActionBytes,
+    holdAction: MchoseActionBytes,
+    holdMs: number,
+  ) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction(`已写入硬件 Mod-Tap（${holdMs}ms）`, async () => {
+      const next = await adapter.saveModTapBinding(
+        keyboardHandle,
+        keyboardState,
+        matrixIndex,
+        tapAction,
+        holdAction,
+        holdMs,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState(next);
+    });
+  };
+
+  const handleSaveToggleBinding = (matrixIndex: number, targetAction: MchoseActionBytes) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction('已写入硬件 Toggle 切换锁定', async () => {
+      const next = await adapter.saveToggleBinding(
+        keyboardHandle,
+        keyboardState,
+        matrixIndex,
+        targetAction,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState(next);
+    });
+  };
+
+  const handleSaveDksBinding = (
+    matrixIndex: number,
+    pointsMm: [number, number, number, number],
+    actions: [DksActionSlot, DksActionSlot, DksActionSlot, DksActionSlot],
+  ) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction('已写入硬件 DKS 四段动态键程', async () => {
+      const next = await adapter.saveDksBinding(
+        keyboardHandle,
+        keyboardState,
+        matrixIndex,
+        pointsMm,
+        actions,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState(next);
+    });
+  };
+
+  const handleRemoveAdvancedBinding = (matrixIndex: number, partnerMatrixIndex?: number) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction('已解除高级绑定并恢复出厂键位', async () => {
+      const next = await adapter.removeAdvancedBinding(
+        keyboardHandle,
+        keyboardState,
+        matrixIndex,
+        partnerMatrixIndex,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState(next);
+    });
+  };
+
+  const handleSaveMacros = (macros: OnboardMacroSlot[]) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction('16 槽板载宏已写入并校验通过', async () => {
+      const saved = await adapter.writeMacros(
+        keyboardHandle,
+        macros,
+        keyboardState.macroMemoryBytes,
+        { readOnly, onLog: appendLog },
+      );
+      setKeyboardState({ ...keyboardState, macros: saved });
+    });
+  };
+
+  const handleBindMacroToKey = (
+    matrixIndex: number,
+    macroIndex: number,
+    mode: OnboardMacroMode,
+  ) => {
+    if (!keyboardHandle || !keyboardState) return;
+    const adapter = getKeyboardAdapter(keyboardHandle);
+    runAction(`已将宏 #${macroIndex + 1} 绑定到选中键位`, async () => {
+      await adapter.bindMacroToKey(
+        keyboardHandle,
+        keyboardState.activeProfile,
+        0,
+        matrixIndex,
+        macroIndex,
+        mode,
+        { readOnly, onLog: appendLog },
+      );
+      const refreshed = await adapter.readConfig(keyboardHandle, { readOnly: true, onLog: appendLog });
+      setKeyboardState(refreshed);
+    });
   };
 
   const handleExportKbBackup = () => {
@@ -1145,20 +1493,25 @@ export function App() {
   };
 
   const hasNonVerifiedDevice =
-    (mouseSession !== null && mouseSession.kind === 'openmouse-bridge') ||
-    (keyboardSession !== null && keyboardSession.kind === 'openmouse-bridge');
+    (mouseSession !== null &&
+      (mouseSession.adapter.profile.verificationTier ?? mouseSession.tier) !== 'verified') ||
+    (keyboardSession !== null &&
+      (keyboardSession.adapter.profile.verificationTier ?? keyboardSession.tier) !== 'verified');
 
   const activeUnlockDeviceName =
-    section === 'keyboard' && keyboardSession?.kind === 'openmouse-bridge'
+    section === 'keyboard' &&
+    keyboardSession &&
+    (keyboardSession.adapter.profile.verificationTier ?? keyboardSession.tier) !== 'verified'
       ? keyboardSession.adapter.profile.displayName
-      : mouseSession?.kind === 'openmouse-bridge'
+      : mouseSession &&
+          (mouseSession.adapter.profile.verificationTier ?? mouseSession.tier) !== 'verified'
         ? mouseSession.adapter.profile.displayName
-        : keyboardSession?.adapter.profile.displayName ?? '多品牌桥接设备';
+        : keyboardSession?.adapter.profile.displayName ?? '非 Tier 1 认证设备';
 
   const activeUnlockTier: VerificationTier =
-    section === 'keyboard' && keyboardSession?.kind === 'openmouse-bridge'
+    section === 'keyboard' && keyboardSession
       ? keyboardSession.adapter.profile.verificationTier ?? keyboardSession.tier
-      : mouseSession?.kind === 'openmouse-bridge'
+      : mouseSession
         ? mouseSession.adapter.profile.verificationTier ?? mouseSession.tier
         : 'experimental';
 
@@ -1177,17 +1530,25 @@ export function App() {
   };
 
   const handleConfirmUnlock = (saveSnapshot: boolean) => {
-    if (saveSnapshot && mouseHandle && mouseConfig) {
-      const backup = getMouseAdapter(mouseHandle).exportBackup(mouseConfig);
-      try {
-        localStorage.setItem(`pulsehid-auto-snapshot-${backup.deviceId}`, JSON.stringify(backup));
-      } catch {
-        // ignore
+    if (saveSnapshot) {
+      if (section === 'keyboard' && keyboardHandle && keyboardState) {
+        const backup = getKeyboardAdapter(keyboardHandle).exportBackup(keyboardState);
+        triggerJsonDownload(
+          `pulsehid-snapshot-${backup.deviceId}-${new Date().toISOString().slice(0, 10)}.json`,
+          backup,
+        );
+      } else if (mouseHandle && mouseConfig) {
+        const backup = getMouseAdapter(mouseHandle).exportBackup(mouseConfig);
+        try {
+          localStorage.setItem(`pulsehid-auto-snapshot-${backup.deviceId}`, JSON.stringify(backup));
+        } catch {
+          // ignore
+        }
+        triggerJsonDownload(
+          `pulsehid-snapshot-${backup.deviceId}-${new Date().toISOString().slice(0, 10)}.json`,
+          backup,
+        );
       }
-      triggerJsonDownload(
-        `pulsehid-snapshot-${backup.deviceId}-${new Date().toISOString().slice(0, 10)}.json`,
-        backup,
-      );
     }
     setUnlockModalOpen(false);
     setReadOnly(false);
@@ -1277,22 +1638,53 @@ export function App() {
                 <div className="device-nav-title">
                   {bridgedKbState
                     ? bridgedKbState.name
-                    : keyboardHandle
-                      ? 'Ace 68 Air-III'
-                      : '键盘（未连接）'}
+                    : keyboardSession?.kind === 'native-hall-effect'
+                      ? keyboardSession.adapter.profile.displayName
+                      : keyboardHandle
+                        ? keyboardHandle.info.productName
+                        : '键盘（未连接）'}
                 </div>
                 <div className="device-nav-meta">
                   {keyboardState
                     ? `Profile ${keyboardState.activeProfile + 1} · ${keyboardState.macMode ? 'Mac' : 'Win'}`
                     : bridgedKbState
                       ? `${bridgedKbState.brand} · 桥接`
-                      : '支持 16 品牌磁轴/VIA'}
+                      : '30 款迈从 + 16 品牌'}
                 </div>
               </div>
             </div>
             <span className="kb-mini-pill">
-              {bridgedKbState ? bridgedKbState.brand.slice(0, 3).toUpperCase() : '68'}
+              {bridgedKbState
+                ? bridgedKbState.brand.slice(0, 3).toUpperCase()
+                : keyboardState
+                  ? String(keyboardState.keys.length)
+                  : 'HE'}
             </span>
+          </button>
+
+          <button
+            className={`device-nav-card ${section === 'pointer' ? 'active' : ''}`}
+            onClick={() => setSection('pointer')}
+          >
+            <div className="device-nav-left">
+              <span
+                className={`pulse-dot ${
+                  pointerErgoStatus?.effective_accel_disabled || pointerErgoStatus?.scroll_tap_running
+                    ? 'green'
+                    : 'gray'
+                }`}
+              />
+              <div>
+                <div className="device-nav-title">macOS 鼠标手感</div>
+                <div className="device-nav-meta">
+                  {pointerErgoStatus?.effective_accel_disabled
+                    ? '线性无加速'
+                    : '系统默认曲线'}
+                  {pointerErgoStatus?.scroll_tap_running ? ' · 滚轮反转' : ''}
+                </div>
+              </div>
+            </div>
+            <span className="kb-mini-pill">MAC</span>
           </button>
 
           <button
@@ -1575,6 +1967,10 @@ export function App() {
               readOnly={readOnly}
               busy={busy}
               handle={keyboardHandle}
+              profile={keyboardSession?.adapter.profile ?? null}
+              verificationTier={
+                keyboardSession?.adapter.profile.verificationTier ?? keyboardSession?.tier ?? 'verified'
+              }
               state={keyboardState}
               onConnectKeyboard={handleConnectKeyboard}
               onLoadVirtualKeyboard={() => bindAndReadKeyboard(createVirtualAce68Handle(), false)}
@@ -1588,14 +1984,37 @@ export function App() {
               onCommitKeys={handleCommitKbKeys}
               onApplySafeTypingPreset={handleApplySafeTyping}
               onSetLighting={handleSetLighting}
+              onSetSideLighting={handleSetSideLighting}
+              onPreviewLivePerKeyRgb={handlePreviewLivePerKeyRgb}
+              onSavePerKeyRgb={handleSavePerKeyRgb}
               onSetKeyBinding={handleSetKeyBinding}
               onResetKeyToFactory={handleResetKeyToFactory}
-              onUpdateSocdPairs={handleUpdateSocdPairs}
+              onSavePairBinding={handleSavePairBinding}
+              onSaveModTapBinding={handleSaveModTapBinding}
+              onSaveToggleBinding={handleSaveToggleBinding}
+              onSaveDksBinding={handleSaveDksBinding}
+              onRemoveAdvancedBinding={handleRemoveAdvancedBinding}
+              onSaveMacros={handleSaveMacros}
+              onBindMacroToKey={handleBindMacroToKey}
               onExportBackup={handleExportKbBackup}
               onImportBackup={handleImportKbBackup}
               onSetLiveTravelMode={handleSetKbLiveTravelMode}
             />
           ))}
+
+        {section === 'pointer' && (
+          <PointerErgoPanel
+            runtimeKind={runtimeKind}
+            status={pointerErgoStatus}
+            busy={busy}
+            onUpdateConfig={handleUpdatePointerErgoConfig}
+            onRefreshStatus={() =>
+              getMacPointerStatus().then((st) => st && setPointerErgoStatus(st)).catch(() => {})
+            }
+            onRequestAccessibility={handleRequestAccessibility}
+            onRestoreDefault={handleRestorePointerDefault}
+          />
+        )}
 
         {section === 'autoscene' && (
           <AutoScenePanel
@@ -1671,7 +2090,10 @@ export function App() {
         open={unlockModalOpen}
         deviceName={activeUnlockDeviceName}
         tier={activeUnlockTier}
-        canAutoBackup={Boolean(mouseHandle && mouseConfig)}
+        canAutoBackup={Boolean(
+          (section === 'keyboard' && keyboardHandle && keyboardState) ||
+            (mouseHandle && mouseConfig),
+        )}
         onConfirm={handleConfirmUnlock}
         onCancel={() => setUnlockModalOpen(false)}
       />
@@ -1680,7 +2102,7 @@ export function App() {
         open={reportModalOpen}
         runtimeKind={runtimeKind}
         transport={transport}
-        appVersion="0.2.0"
+        appVersion="0.3.0"
         onClose={() => setReportModalOpen(false)}
         onToast={pushToast}
       />

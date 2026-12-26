@@ -1,3 +1,4 @@
+use crate::pointer_ergo;
 use crate::scenes;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -19,6 +20,8 @@ pub struct AppSceneRule {
     pub scene_id: String,
     pub mouse_dpi_stage: u8,
     pub keyboard_profile_index: u8,
+    #[serde(default)]
+    pub disable_pointer_accel: Option<bool>,
     pub enabled: bool,
 }
 
@@ -28,6 +31,8 @@ pub struct AutoSceneConfig {
     pub default_scene_id: Option<String>,
     pub default_mouse_dpi_stage: Option<u8>,
     pub default_keyboard_profile_index: Option<u8>,
+    #[serde(default)]
+    pub default_disable_pointer_accel: Option<bool>,
     pub rules: Vec<AppSceneRule>,
 }
 
@@ -44,6 +49,7 @@ pub struct ResolvedAutoTarget {
     pub scene_id: String,
     pub mouse_dpi_stage: u8,
     pub keyboard_profile_index: u8,
+    pub disable_pointer_accel: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +90,7 @@ pub fn resolve_target_for_bundle(
             scene_id: rule.scene_id.clone(),
             mouse_dpi_stage: rule.mouse_dpi_stage,
             keyboard_profile_index: rule.keyboard_profile_index,
+            disable_pointer_accel: rule.disable_pointer_accel,
         });
     }
     if let (Some(def_id), Some(m_stage), Some(k_prof)) = (
@@ -95,6 +102,7 @@ pub fn resolve_target_for_bundle(
             scene_id: def_id.clone(),
             mouse_dpi_stage: m_stage,
             keyboard_profile_index: k_prof,
+            disable_pointer_accel: config.default_disable_pointer_accel,
         });
     }
     None
@@ -217,7 +225,7 @@ pub fn spawn_app_watcher(app: AppHandle) {
                 continue;
             };
 
-            let (target_to_apply, allow_mouse, allow_kb) = {
+            let (target_to_apply, resolved_accel_override, allow_mouse, allow_kb) = {
                 let state = app.state::<AutoSceneState>();
                 let Ok(mut rt) = state.runtime.lock() else {
                     continue;
@@ -226,9 +234,10 @@ pub fn spawn_app_watcher(app: AppHandle) {
 
                 // Ignore switching onto PulseHID itself so editing rules never snaps away
                 if current.bundle_id.contains("pulsehid") {
-                    (None, rt.allow_mouse_write, rt.allow_kb_write)
+                    (None, None, rt.allow_mouse_write, rt.allow_kb_write)
                 } else {
                     let resolved = resolve_target_for_bundle(&rt.config, &current.bundle_id);
+                    let accel_override = resolved.as_ref().and_then(|t| t.disable_pointer_accel);
                     let changed = match (&resolved, &rt.last_applied_scene_id) {
                         (Some(t), Some(prev)) if prev == &t.scene_id => None,
                         (Some(t), _) => {
@@ -237,9 +246,13 @@ pub fn spawn_app_watcher(app: AppHandle) {
                         }
                         _ => None,
                     };
-                    (changed, rt.allow_mouse_write, rt.allow_kb_write)
+                    (changed, Some(accel_override), rt.allow_mouse_write, rt.allow_kb_write)
                 }
             };
+
+            if let Some(accel_override) = resolved_accel_override {
+                pointer_ergo::apply_app_accel_override(&app, accel_override);
+            }
 
             let mut applied_in_backend = false;
             if let Some(ref target) = target_to_apply {
@@ -315,6 +328,7 @@ mod tests {
             default_scene_id: Some("work".to_string()),
             default_mouse_dpi_stage: Some(1),
             default_keyboard_profile_index: Some(0),
+            default_disable_pointer_accel: Some(false),
             rules: vec![
                 AppSceneRule {
                     id: "r1".to_string(),
@@ -323,6 +337,7 @@ mod tests {
                     scene_id: "fps".to_string(),
                     mouse_dpi_stage: 2,
                     keyboard_profile_index: 1,
+                    disable_pointer_accel: Some(true),
                     enabled: true,
                 },
                 AppSceneRule {
@@ -332,6 +347,7 @@ mod tests {
                     scene_id: "fps".to_string(),
                     mouse_dpi_stage: 3,
                     keyboard_profile_index: 2,
+                    disable_pointer_accel: None,
                     enabled: false,
                 },
             ],
@@ -342,11 +358,13 @@ mod tests {
             .expect("should match CrossOver rule");
         assert_eq!(hit.scene_id, "fps");
         assert_eq!(hit.mouse_dpi_stage, 2);
+        assert_eq!(hit.disable_pointer_accel, Some(true));
 
         // Disabled rule falls back to default scene
         let disabled = resolve_target_for_bundle(&cfg, "com.disabled.App")
             .expect("should fall back to default");
         assert_eq!(disabled.scene_id, "work");
+        assert_eq!(disabled.disable_pointer_accel, Some(false));
 
         // Unmatched app falls back to default scene
         let safari = resolve_target_for_bundle(&cfg, "com.apple.Safari")

@@ -68,9 +68,9 @@ export const SUPPORTED_BRAND_CATALOG: readonly SupportedBrandGroup[] = [
   },
   {
     category: 'keyboard',
-    totalDriversHint: '16 个磁轴与客制化键盘品牌',
+    totalDriversHint: '30 款迈从原生磁轴 + 16 品牌多协议键盘',
     brands: [
-      'MCHOSE 磁轴 (原生真机认证)',
+      'MCHOSE 磁轴 (30 款 glw 原生旗舰)',
       'Wooting',
       'ATK / MADLIONS',
       'Keychron HE',

@@ -110,6 +110,9 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     }
                 }
                 "quit" => {
+                    let bridge = app.state::<crate::hid_bridge::HidBridgeState>();
+                    bridge.stop_travel_stream();
+                    bridge.stop_all_input_streams();
                     app.exit(0);
                 }
                 _ => {}

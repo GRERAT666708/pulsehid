@@ -93,10 +93,19 @@ Designed around **Apple macOS Neutral HIG** aesthetics—automatically following
 
 ---
 
-## 🗺️ Roadmap (`v0.3.0`)
+## ✨ What's New in `v0.3.0`
 
-- **Extended MCHOSE Hall-Effect Suite** (referencing [`open-he-mchose/driver`](https://github.com/open-he-mchose/driver), MIT): 32 MCHOSE `glw` keyboard profiles plus hardware SOCD (Snap Tap), RS, DKS, Mod-Tap, Toggle, onboard macros, and per-key RGB.
-- **Native macOS Pointer & Scroll Ergonomics**: One-click disable macOS pointer acceleration + independent mouse wheel scroll reversal (keeping trackpad natural scrolling intact).
+- **30 Native MCHOSE `glw` Hall-Effect Keyboards + 6 Parametric Layouts**: Covers Ace 60 / Ace 60 Pro (ANSI & ISO) / Ace 60X / God 60 / Ace 68 series / Ace 75 / Jet 75 / Mix 87 / G75 V2 / G87 V2 / GT 75 / K87S / K99 V3 / ZERO 75X with automatic `cmd 0x07` factory matrix reconciliation (Tier 1 verified on Ace 68 Air-III; Tier 2 safe read-only default on remaining 29 models; explicit notice & report prompt for undocumented `qhw` models G98 V3 / K87 V3).
+- **True Hardware Advanced Keys & 16-Slot Onboard Macros**: Native `glw` codecs and UI editors for **SOCD (Snap Tap `0x94`)**, **Rapid Strike (`0x93`)**, **LT Counter-Strafe (`0x95`)**, **Mod-Tap (`0x92`)**, **Toggle (`0x91`)**, **4-Point DKS (`0x90`)**, Continuous Rapid Trigger (`mode=2`), and **16 shared onboard macros (`0x0C/0x0D`)** with live key recording.
+- **Per-Key RGB (`0x0A/0x0B`) + Zero-Wear `0xDD` Live RAM Preview + Side Light-Box**: Click/drag keycap painting, esports zone presets, live RAM preview while brushing, and independent side light-box (`bytes 24–31`) tuning.
+- **Native macOS Pointer & Scroll Ergonomics**: Zero-permission `IOKit` mouse acceleration disable (1:1 linear without touching Trackpad) + on-demand Accessibility `CGEventTap` discrete mouse wheel reversal (keeping Trackpad natural scrolling intact, 1×–5× line multiplier) + per-App Auto-Scene pointer acceleration overrides.
+
+---
+
+## 🗺️ Roadmap (`v0.4.0`)
+
+- Expand flagship Hall-Effect workbench capabilities (live travel & advanced key editors) to additional bridged keyboard families.
+- Community capture & protocol support for MCHOSE `qhw` wireless boards (`G98 V3` / `K87 V3`).
 
 ---
 

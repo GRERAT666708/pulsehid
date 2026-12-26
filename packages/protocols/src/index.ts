@@ -2,6 +2,8 @@ export * from './realtek-0x3837/codec.js';
 export * from './realtek-0x3837/devices.js';
 export * from './realtek-0x3837/protocol.js';
 export * from './mchose-0x41e4/codec.js';
+export * from './mchose-0x41e4/advanced-codec.js';
+export * from './mchose-0x41e4/layouts-glw.js';
 export * from './mchose-0x41e4/layout-ace68.js';
 export * from './mchose-0x41e4/devices.js';
 export * from './mchose-0x41e4/protocol.js';
