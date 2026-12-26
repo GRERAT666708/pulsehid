@@ -1,3 +1,2 @@
 export { App } from './App.js';
-export * from './transports/webhid.js';
-export * from './transports/tauri.js';
+export { I18nProvider, useI18n, type Locale, type LocalePreference } from './i18n/index.js';

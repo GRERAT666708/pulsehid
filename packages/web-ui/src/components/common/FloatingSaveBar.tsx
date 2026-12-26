@@ -1,3 +1,5 @@
+import { useI18n } from '../../i18n/index.js';
+
 export interface FloatingSaveBarProps {
   visible: boolean;
   summary: string;
@@ -15,6 +17,7 @@ export function FloatingSaveBar({
   onApply,
   onDiscard,
 }: FloatingSaveBarProps) {
+  const { pick } = useI18n();
   return (
     <div className={`floating-save-bar ${visible ? 'open' : ''}`} aria-hidden={!visible}>
       <div className="floating-save-inner">
@@ -24,15 +27,19 @@ export function FloatingSaveBar({
         </div>
         <div className="badge-row">
           <button className="btn ghost" disabled={busy} onClick={onDiscard}>
-            放弃更改
+            {pick('放弃更改', 'Discard')}
           </button>
           <button
             className="btn primary"
             disabled={busy || readOnly}
-            title={readOnly ? '请先在左下角关闭安全只读锁' : undefined}
+            title={
+              readOnly
+                ? pick('请先在左下角关闭安全只读锁', 'Unlock Safe Read-Only mode in the sidebar first')
+                : undefined
+            }
             onClick={onApply}
           >
-            {busy ? '写入中...' : '写入板载内存'}
+            {busy ? pick('写入中...', 'Writing...') : pick('写入板载内存', 'Write to Onboard Memory')}
           </button>
         </div>
       </div>

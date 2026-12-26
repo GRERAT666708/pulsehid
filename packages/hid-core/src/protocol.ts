@@ -29,6 +29,9 @@ export interface MouseSensorFlagsUpdate {
   rippleControl: boolean;
   angleSnapping: boolean;
   motionSync: boolean;
+  glassMode?: boolean;
+  powerMode?: string;
+  angleTuning?: number;
 }
 
 export interface MouseProtocolAdapter {
@@ -58,6 +61,11 @@ export interface MouseProtocolAdapter {
   ): Promise<void>;
   setDebounce(handle: HidDeviceHandle, ms: number, opts?: ProtocolSessionOptions): Promise<void>;
   setSleepMinutes(handle: HidDeviceHandle, minutes: number, opts?: ProtocolSessionOptions): Promise<void>;
+  setProfile?(
+    handle: HidDeviceHandle,
+    profileIndex: number,
+    opts?: ProtocolSessionOptions,
+  ): Promise<void>;
   setButtonMapping(
     handle: HidDeviceHandle,
     buttonIndex: number,

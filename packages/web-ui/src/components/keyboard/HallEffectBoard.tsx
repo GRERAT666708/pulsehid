@@ -6,6 +6,8 @@ import type {
   KeymapEntry,
 } from '@pulsehid/hid-core';
 import { ACTION_TYPE_MACRO } from '@pulsehid/protocols';
+import { useI18n } from '../../i18n/index.js';
+import { localizeKeyEntryDisplayLabel } from '../../i18n/catalog-l10n.js';
 
 export type KeyboardBoardMode = 'trigger' | 'keymap' | 'advanced' | 'lighting' | 'perkey-rgb';
 export type KeyboardVisualTheme = 'oblivion' | 'silver' | 'obsidian';
@@ -96,6 +98,7 @@ export function HallEffectBoard({
   onChangeSelection,
   onPaintKey,
 }: HallEffectBoardProps) {
+  const { locale, pick } = useI18n();
   const boardRef = useRef<HTMLDivElement | null>(null);
   const keyElemMap = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
@@ -327,7 +330,11 @@ export function HallEffectBoard({
                       {mode === 'trigger' && k.rapidTriggerEnabled && (
                         <span
                           className="kb-rt-dot"
-                          title={k.continuousRt ? '连续 Rapid Trigger 已开启' : 'Rapid Trigger 已开启'}
+                          title={
+                            k.continuousRt
+                              ? pick('连续 Rapid Trigger 已开启', 'Continuous Rapid Trigger Enabled')
+                              : pick('Rapid Trigger 已开启', 'Rapid Trigger Enabled')
+                          }
                         />
                       )}
                       {mode === 'keymap' && km?.isModified && <span className="kb-mod-dot" />}
@@ -347,7 +354,9 @@ export function HallEffectBoard({
                         </span>
                       )}
                       {mode === 'keymap' && (
-                        <span className="kb-val km-tag">{km?.displayLabel ?? k.label}</span>
+                        <span className="kb-val km-tag">
+                          {km ? localizeKeyEntryDisplayLabel(km.displayLabel, locale) : k.label}
+                        </span>
                       )}
                       {mode === 'advanced' && (
                         <span

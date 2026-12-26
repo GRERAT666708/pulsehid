@@ -612,6 +612,61 @@ pub async fn hid_stop_kb_travel_stream(app: AppHandle) -> Result<(), String> {
     .await
 }
 
+/// Computes a deterministic fingerprint of all non-Apple USB/HID interfaces.
+/// Pure read-only comparison of enumeration metadata — never opens a handle or wakes sleeping mice.
+pub fn compute_topology_fingerprint(devices: &[HidDeviceInfoDto]) -> String {
+    let mut keys: Vec<String> = devices
+        .iter()
+        .filter(|d| d.vendor_id != 0x05ac)
+        .map(|d| {
+            format!(
+                "{:04x}:{:04x}:{:04x}:{:04x}:{}:{}",
+                d.vendor_id,
+                d.product_id,
+                d.usage_page,
+                d.usage,
+                d.interface_number,
+                d.path
+            )
+        })
+        .collect();
+    keys.sort();
+    keys.join("|")
+}
+
+/// Zero-write hot-plug watcher: polls IOKit HID enumeration every 2.5s on the single permanent
+/// HID worker thread and emits `hid-topology-changed` ONLY when devices are plugged or unplugged.
+pub fn spawn_topology_watcher(app: AppHandle) {
+    thread::Builder::new()
+        .name("pulsehid-topology-watcher".to_string())
+        .spawn(move || {
+            // Let initial startup discovery complete first
+            thread::sleep(Duration::from_secs(3));
+            let mut last_fp: Option<String> = None;
+            loop {
+                let fp_res = {
+                    let hid_state = app.state::<HidBridgeState>();
+                    hid_state.run_sync(|ctx| {
+                        let list = ctx.list_devices()?;
+                        Ok(compute_topology_fingerprint(&list))
+                    })
+                };
+                if let Ok(fp) = fp_res {
+                    match &last_fp {
+                        None => last_fp = Some(fp),
+                        Some(prev) if *prev != fp => {
+                            last_fp = Some(fp);
+                            let _ = app.emit("hid-topology-changed", ());
+                        }
+                        _ => {}
+                    }
+                }
+                thread::sleep(Duration::from_millis(2500));
+            }
+        })
+        .ok();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,6 +721,30 @@ mod tests {
         let (id2, payload2) = normalize_input_report_frame(&[0xaa, 0x05, 0x06], false);
         assert_eq!(id2, 0x00);
         assert_eq!(payload2, vec![0xaa, 0x05, 0x06]);
+    }
+
+    #[test]
+    fn topology_fingerprint_is_order_independent_and_detects_hotplug() {
+        let make = |vid, pid, path: &str| HidDeviceInfoDto {
+            path: path.to_string(),
+            vendor_id: vid,
+            product_id: pid,
+            product_string: String::new(),
+            manufacturer_string: String::new(),
+            usage_page: 0xFF01,
+            usage: 0x0001,
+            interface_number: 2,
+        };
+        let a = make(0x3837, 0x1018, "/dev/a7v3");
+        let b = make(0x41E4, 0x2132, "/dev/ace68");
+        let apple = make(0x05AC, 0x0342, "/dev/trackpad");
+
+        let fp1 = compute_topology_fingerprint(&[a.clone(), b.clone(), apple.clone()]);
+        let fp2 = compute_topology_fingerprint(&[b.clone(), a.clone()]);
+        assert_eq!(fp1, fp2, "order and Apple built-in devices should not change fingerprint");
+
+        let fp3 = compute_topology_fingerprint(&[a]);
+        assert_ne!(fp1, fp3, "unplugging a device must change fingerprint");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useI18n } from '../../i18n/index.js';
 
 export interface MagneticSwitchSvgProps {
   keyLabel: string;
@@ -90,6 +91,7 @@ export function MagneticSwitchSvg({
   onToggleFollowPressedKey,
   onChangeActuationMm,
 }: MagneticSwitchSvgProps) {
+  const { pick } = useI18n();
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [manualPress, setManualPress] = useState(false);
   const [draggingHandle, setDraggingHandle] = useState(false);
@@ -273,21 +275,31 @@ export function MagneticSwitchSvg({
       <div className="switch-viz-header">
         <div style={{ minWidth: 0 }}>
           <div className="switch-viz-title-row">
-            <strong style={{ fontSize: 13.5 }}>精密磁轴剖面 · [{keyLabel}]</strong>
+            <strong style={{ fontSize: 13.5 }}>
+              {pick(`精密磁轴剖面 · [${keyLabel}]`, `Hall-Effect Switch Cutaway · [${keyLabel}]`)}
+            </strong>
             <span
               className={`live-status-chip ${liveTrackingActive ? 'on' : ''}`}
               title={
                 liveTrackingActive
-                  ? '硬件 0xA0 实时模拟行程遥测运行中（1:1 跟随手指深度）'
-                  : '当前为按键事件模拟模式'
+                  ? pick(
+                      '硬件 0xA0 实时模拟行程遥测运行中（1:1 跟随手指深度）',
+                      'Hardware 0xA0 live analog travel telemetry active (1:1 finger tracking)',
+                    )
+                  : pick('当前为按键事件模拟模式', 'Keyboard event simulation preview')
               }
             >
               <span className="live-chip-dot" />
-              {liveTrackingActive ? '硬件 1:1 跟手' : '模拟预览'}
+              {liveTrackingActive
+                ? pick('硬件 1:1 跟手', 'Live 1:1 Sensor')
+                : pick('模拟预览', 'Simulated')}
             </span>
           </div>
           <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
-            拖动右侧琥珀标尺调触发点，或轻按实体键实时观察弹簧与霍尔深度
+            {pick(
+              '拖动右侧琥珀标尺调触发点，或轻按实体键实时观察弹簧与霍尔深度',
+              'Drag the amber ruler handle to adjust actuation, or press the key to inspect live travel',
+            )}
           </div>
         </div>
 
@@ -297,20 +309,28 @@ export function MagneticSwitchSvg({
               type="button"
               className={`pill compact ${liveTrackingActive ? 'active' : ''}`}
               disabled={readOnly}
-              title={readOnly ? '只读保护已开启，无法临时开启硬件遥测位' : '开启/关闭硬件实时模拟行程遥测'}
+              title={
+                readOnly
+                  ? pick('只读保护已开启，无法临时开启硬件遥测位', 'Read-Only mode prevents enabling live hardware telemetry')
+                  : pick('开启/关闭硬件实时模拟行程遥测', 'Toggle hardware 0xA0 analog travel stream')
+              }
               onClick={() => onToggleLiveTracking(!liveTrackingActive)}
             >
-              {liveTrackingActive ? '停止追踪' : '开启跟手'}
+              {liveTrackingActive ? pick('停止追踪', 'Stop Live') : pick('开启跟手', 'Start Live')}
             </button>
           )}
           {onToggleFollowPressedKey && (
             <button
               type="button"
               className={`pill compact ${!followPressedKey ? 'active' : ''}`}
-              title={followPressedKey ? '当前自动跟随任意按下的实体键，点击可锁定单键' : '已锁定当前选中键，点击恢复自动跟随'}
+              title={
+                followPressedKey
+                  ? pick('当前自动跟随任意按下的实体键，点击可锁定单键', 'Auto-follows any pressed key; click to lock current key')
+                  : pick('已锁定当前选中键，点击恢复自动跟随', 'Locked to selected key; click to resume auto-follow')
+              }
               onClick={onToggleFollowPressedKey}
             >
-              {followPressedKey ? '跟随按键' : '📌 已锁定'}
+              {followPressedKey ? pick('跟随按键', 'Follow Key') : pick('📌 已锁定', '📌 Locked')}
             </button>
           )}
           <button
@@ -320,7 +340,7 @@ export function MagneticSwitchSvg({
             onPointerUp={() => setManualPress(false)}
             onPointerLeave={() => setManualPress(false)}
           >
-            {triggered ? '⚡ 已触发' : '按住试按'}
+            {triggered ? pick('⚡ 已触发', '⚡ Triggered') : pick('按住试按', 'Hold to Test')}
           </button>
         </div>
       </div>
@@ -718,7 +738,7 @@ export function MagneticSwitchSvg({
 
           {/* Compact Telemetry Readouts */}
           <text x="266" y="32" fill="var(--muted)" fontSize="9.5" fontWeight="600">
-            实时行程
+            {pick('实时行程', 'LIVE TRAVEL')}
           </text>
           <text
             x="266"
@@ -733,7 +753,7 @@ export function MagneticSwitchSvg({
           {peakHold.opacity > 0.02 && peakHold.mm > 0.2 && (
             <g opacity={peakHold.opacity} pointerEvents="none">
               <text x="336" y="32" fill="var(--muted)" fontSize="9" fontWeight="600">
-                峰值深度
+                {pick('峰值深度', 'PEAK')}
               </text>
               <text x="336" y="48" fill="var(--accent-text)" fontSize="12.5" fontWeight="700">
                 {peakHold.mm.toFixed(2)} mm
@@ -742,10 +762,12 @@ export function MagneticSwitchSvg({
           )}
 
           <text x="266" y="205" fill="var(--text-secondary)" fontSize="9">
-            {rapidTriggerEnabled ? `RT 灵敏度 ±${rtPressMm.toFixed(2)}mm` : 'Rapid Trigger 关闭'}
+            {rapidTriggerEnabled
+              ? pick(`RT 灵敏度 ±${rtPressMm.toFixed(2)}mm`, `RT ±${rtPressMm.toFixed(2)}mm`)
+              : pick('Rapid Trigger 关闭', 'Rapid Trigger Off')}
           </text>
           <text x="266" y="220" fill="var(--muted)" fontSize="9">
-            死区 {topDeadZoneMm.toFixed(2)} / {bottomDeadZoneMm.toFixed(2)}mm
+            {pick('死区', 'DZ')} {topDeadZoneMm.toFixed(2)} / {bottomDeadZoneMm.toFixed(2)}mm
           </text>
         </g>
       </svg>

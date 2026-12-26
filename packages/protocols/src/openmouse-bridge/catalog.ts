@@ -266,6 +266,147 @@ export async function resolveKeyboardSession(
   };
 }
 
+function tierRank(tier: VerificationTier): number {
+  if (tier === 'verified') return 3;
+  if (tier === 'family') return 2;
+  return 1;
+}
+
+function mouseDeviceDedupKey(info: HidDeviceHandle['info']): string {
+  return `${info.vendorId}:${info.productId}:${info.productName.trim().toLowerCase()}`;
+}
+
+/**
+ * Discovers ALL connected compatible mice (deduplicating composite HID interfaces per physical device).
+ * Ordered by: Native Tier 1 -> Native Tier 2 -> OpenMouse Bridge (highest support score first).
+ */
+export async function discoverMouseSessions(
+  handles: HidDeviceHandle[],
+): Promise<ResolvedMouseSession[]> {
+  const nativeByDevice = new Map<
+    string,
+    { session: Extract<ResolvedMouseSession, { kind: 'native' }>; prefScore: number }
+  >();
+
+  for (const handle of handles) {
+    const nativeProfile = matchDeviceProfile(handle.info);
+    if (!nativeProfile || nativeProfile.capabilities.kind !== 'mouse') continue;
+    const key = mouseDeviceDedupKey(handle.info);
+    // Prefer primary usagePage (e.g. 0xFF01 over alt 0xFF0B)
+    const prefScore = handle.info.usagePage === nativeProfile.usagePage ? 2 : 1;
+    const prev = nativeByDevice.get(key);
+    if (!prev || prefScore > prev.prefScore) {
+      nativeByDevice.set(key, {
+        prefScore,
+        session: {
+          kind: 'native',
+          tier: nativeProfile.verificationTier ?? 'verified',
+          adapter: createMouseAdapter(nativeProfile),
+          handle,
+        },
+      });
+    }
+  }
+
+  const nativeSessions = Array.from(nativeByDevice.values())
+    .map((v) => v.session)
+    .sort((a, b) => tierRank(b.tier) - tierRank(a.tier));
+
+  const coveredKeys = new Set(nativeByDevice.keys());
+  const filters = await getAllSupportedMouseFilters();
+  const candidates = handles.filter(
+    (h) =>
+      h.info.vendorId !== 0x05ac &&
+      !coveredKeys.has(mouseDeviceDedupKey(h.info)) &&
+      filters.some((f) => matchesFilter(h.info, f)),
+  );
+
+  const bridgedByDevice = new Map<string, Extract<ResolvedMouseSession, { kind: 'openmouse-bridge' }>>();
+  for (const handle of candidates) {
+    try {
+      const session = await resolveMouseSession(handle);
+      if (session && session.kind === 'openmouse-bridge') {
+        const key = mouseDeviceDedupKey(handle.info);
+        const prev = bridgedByDevice.get(key);
+        if (!prev || session.score > prev.score) {
+          bridgedByDevice.set(key, session);
+        }
+      }
+    } catch {
+      // ignore unreadable OS-exclusive interfaces
+    }
+  }
+
+  const bridgedSessions = Array.from(bridgedByDevice.values()).sort((a, b) => b.score - a.score);
+  return [...nativeSessions, ...bridgedSessions];
+}
+
+/**
+ * Discovers ALL connected compatible keyboards (deduplicated per physical device).
+ */
+export async function discoverKeyboardSessions(
+  handles: HidDeviceHandle[],
+): Promise<ResolvedKeyboardSession[]> {
+  const nativeByDevice = new Map<
+    string,
+    { session: Extract<ResolvedKeyboardSession, { kind: 'native-hall-effect' }>; prefScore: number }
+  >();
+
+  for (const handle of handles) {
+    const nativeProfile = matchDeviceProfile(handle.info);
+    if (!nativeProfile || nativeProfile.capabilities.kind !== 'hall-effect-keyboard') continue;
+    const key = mouseDeviceDedupKey(handle.info);
+    const prefScore = handle.info.interfaceNumber === 1 ? 2 : 1;
+    const prev = nativeByDevice.get(key);
+    if (!prev || prefScore > prev.prefScore) {
+      nativeByDevice.set(key, {
+        prefScore,
+        session: {
+          kind: 'native-hall-effect',
+          tier: nativeProfile.verificationTier ?? 'verified',
+          adapter: createHallEffectAdapter(nativeProfile),
+          handle,
+        },
+      });
+    }
+  }
+
+  const nativeSessions = Array.from(nativeByDevice.values())
+    .map((v) => v.session)
+    .sort((a, b) => tierRank(b.tier) - tierRank(a.tier));
+
+  const coveredKeys = new Set(nativeByDevice.keys());
+  const filters = await getAllSupportedKeyboardFilters();
+  const candidates = handles.filter(
+    (h) =>
+      h.info.vendorId !== 0x05ac &&
+      !coveredKeys.has(mouseDeviceDedupKey(h.info)) &&
+      filters.some((f) => matchesFilter(h.info, f)),
+  );
+
+  const bridgedByDevice = new Map<
+    string,
+    Extract<ResolvedKeyboardSession, { kind: 'openmouse-bridge' }>
+  >();
+  for (const handle of candidates) {
+    try {
+      const session = await resolveKeyboardSession(handle);
+      if (session && session.kind === 'openmouse-bridge') {
+        const key = mouseDeviceDedupKey(handle.info);
+        const prev = bridgedByDevice.get(key);
+        if (!prev || session.score > prev.score) {
+          bridgedByDevice.set(key, session);
+        }
+      }
+    } catch {
+      // ignore unreadable OS-exclusive interfaces
+    }
+  }
+
+  const bridgedSessions = Array.from(bridgedByDevice.values()).sort((a, b) => b.score - a.score);
+  return [...nativeSessions, ...bridgedSessions];
+}
+
 /**
  * Picks the highest-priority mouse from a list of enumerated HID handles (desktop auto-scan).
  * Native Tier-1 devices always win over bridged candidates; bridged candidates rank by supportScore.
@@ -273,37 +414,8 @@ export async function resolveKeyboardSession(
 export async function selectBestMouseSession(
   handles: HidDeviceHandle[],
 ): Promise<ResolvedMouseSession | null> {
-  for (const handle of handles) {
-    const nativeProfile = matchDeviceProfile(handle.info);
-    if (nativeProfile && nativeProfile.capabilities.kind === 'mouse') {
-      return {
-        kind: 'native',
-        tier: nativeProfile.verificationTier ?? 'verified',
-        adapter: createMouseAdapter(nativeProfile),
-        handle,
-      };
-    }
-  }
-
-  const filters = await getAllSupportedMouseFilters();
-  const candidates = handles.filter(
-    (h) => h.info.vendorId !== 0x05ac && filters.some((f) => matchesFilter(h.info, f)),
-  );
-
-  let best: Extract<ResolvedMouseSession, { kind: 'openmouse-bridge' }> | null = null;
-  for (const handle of candidates) {
-    try {
-      const session = await resolveMouseSession(handle);
-      if (session && session.kind === 'openmouse-bridge') {
-        if (!best || session.score > best.score) {
-          best = session;
-        }
-      }
-    } catch {
-      // ignore unreadable OS-exclusive interfaces
-    }
-  }
-  return best;
+  const all = await discoverMouseSessions(handles);
+  return all[0] ?? null;
 }
 
 /**
@@ -312,35 +424,6 @@ export async function selectBestMouseSession(
 export async function selectBestKeyboardSession(
   handles: HidDeviceHandle[],
 ): Promise<ResolvedKeyboardSession | null> {
-  for (const handle of handles) {
-    const nativeProfile = matchDeviceProfile(handle.info);
-    if (nativeProfile && nativeProfile.capabilities.kind === 'hall-effect-keyboard') {
-      return {
-        kind: 'native-hall-effect',
-        tier: nativeProfile.verificationTier ?? 'verified',
-        adapter: createHallEffectAdapter(nativeProfile),
-        handle,
-      };
-    }
-  }
-
-  const filters = await getAllSupportedKeyboardFilters();
-  const candidates = handles.filter(
-    (h) => h.info.vendorId !== 0x05ac && filters.some((f) => matchesFilter(h.info, f)),
-  );
-
-  let best: Extract<ResolvedKeyboardSession, { kind: 'openmouse-bridge' }> | null = null;
-  for (const handle of candidates) {
-    try {
-      const session = await resolveKeyboardSession(handle);
-      if (session && session.kind === 'openmouse-bridge') {
-        if (!best || session.score > best.score) {
-          best = session;
-        }
-      }
-    } catch {
-      // ignore unreadable OS-exclusive interfaces
-    }
-  }
-  return best;
+  const all = await discoverKeyboardSessions(handles);
+  return all[0] ?? null;
 }

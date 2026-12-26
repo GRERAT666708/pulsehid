@@ -1,4 +1,6 @@
 import type { MouseButtonMapping } from '@pulsehid/hid-core';
+import { useI18n } from '../../i18n/index.js';
+import { localizeMouseButtonMappingLabel, localizeMouseButtonName } from '../../i18n/catalog-l10n.js';
 
 export interface MouseVisualizerSvgProps {
   buttons: MouseButtonMapping[];
@@ -19,8 +21,11 @@ export function MouseVisualizerSvg({
   activeDpiValue,
   onSelectButton,
 }: MouseVisualizerSvgProps) {
+  const { locale, pick } = useI18n();
   const isSel = (idx: number) => selectedIndex === idx;
-  const btnLabel = (idx: number) => buttons[idx]?.label ?? `按键 ${idx + 1}`;
+  const selBtn = buttons[selectedIndex];
+  const selName = localizeMouseButtonName(selectedIndex, selBtn?.name ?? '', locale);
+  const selLabel = localizeMouseButtonMappingLabel(selBtn, locale);
 
   return (
     <div className="mouse-viz-wrap">
@@ -140,8 +145,8 @@ export function MouseVisualizerSvg({
         <g className="callout-badge" onClick={() => onSelectButton(0)}>
           <line x1="112" y1="88" x2="54" y2="62" stroke={isSel(0) ? 'var(--accent)' : 'var(--svg-callout-line)'} strokeWidth="1.2" />
           <circle cx="112" cy="88" r="3.5" fill={isSel(0) ? 'var(--accent)' : 'var(--text-secondary)'} />
-          <text x="12" y="56" fill={isSel(0) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(0) ? '600' : '500'}>
-            1·左键
+          <text x="10" y="56" fill={isSel(0) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(0) ? '600' : '500'}>
+            {pick('1·左键', '1·Left')}
           </text>
         </g>
 
@@ -149,21 +154,29 @@ export function MouseVisualizerSvg({
           <line x1="208" y1="88" x2="264" y2="62" stroke={isSel(1) ? 'var(--accent)' : 'var(--svg-callout-line)'} strokeWidth="1.2" />
           <circle cx="208" cy="88" r="3.5" fill={isSel(1) ? 'var(--accent)' : 'var(--text-secondary)'} />
           <text x="268" y="56" fill={isSel(1) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(1) ? '600' : '500'}>
-            2·右键
+            {pick('2·右键', '2·Right')}
+          </text>
+        </g>
+
+        <g className="callout-badge" onClick={() => onSelectButton(2)}>
+          <line x1="173" y1="102" x2="256" y2="112" stroke={isSel(2) ? 'var(--accent)' : 'var(--svg-callout-line)'} strokeWidth="1.2" />
+          <circle cx="173" cy="102" r="3.5" fill={isSel(2) ? 'var(--accent)' : 'var(--text-secondary)'} />
+          <text x="260" y="116" fill={isSel(2) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(2) ? '600' : '500'}>
+            {pick('3·中键', '3·Mid')}
           </text>
         </g>
 
         <g className="callout-badge" onClick={() => onSelectButton(4)}>
           <line x1="70" y1="178" x2="28" y2="168" stroke={isSel(4) ? 'var(--accent)' : 'var(--svg-callout-line)'} strokeWidth="1.2" />
-          <text x="8" y="162" fill={isSel(4) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(4) ? '600' : '500'}>
-            5·前进
+          <text x="6" y="162" fill={isSel(4) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(4) ? '600' : '500'}>
+            {pick('5·前进', '5·Fwd')}
           </text>
         </g>
 
         <g className="callout-badge" onClick={() => onSelectButton(3)}>
           <line x1="70" y1="228" x2="28" y2="238" stroke={isSel(3) ? 'var(--accent)' : 'var(--svg-callout-line)'} strokeWidth="1.2" />
-          <text x="8" y="252" fill={isSel(3) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(3) ? '600' : '500'}>
-            4·后退
+          <text x="6" y="252" fill={isSel(3) ? 'var(--accent-text)' : 'var(--text-secondary)'} fontSize="10" fontWeight={isSel(3) ? '600' : '500'}>
+            {pick('4·后退', '4·Back')}
           </text>
         </g>
 
@@ -176,8 +189,9 @@ export function MouseVisualizerSvg({
       </svg>
 
       <div className="mouse-viz-caption">
-        当前选中：<strong>{buttons[selectedIndex]?.name ?? '按键'}</strong> →{' '}
-        <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>{btnLabel(selectedIndex)}</span>
+        {pick('当前选中：', 'Selected: ')}
+        <strong>{selName}</strong> →{' '}
+        <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>{selLabel}</span>
       </div>
     </div>
   );

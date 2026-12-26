@@ -212,6 +212,64 @@ export async function listMacBluetoothBatteries(): Promise<BluetoothBatteryInfo[
   return invoke<BluetoothBatteryInfo[]>('bt_list_batteries');
 }
 
+export interface TraySceneItemDto {
+  id: string;
+  name: string;
+  icon: string;
+  mouse_dpi_stage: number;
+  keyboard_profile_index: number;
+}
+
+export interface TraySyncPayloadDto {
+  locale: 'zh' | 'en';
+  read_only: boolean;
+  allow_mouse_write: boolean;
+  allow_kb_write: boolean;
+  scenes: TraySceneItemDto[];
+  active_scene_id: string | null;
+  dpi_stages: number[];
+  active_dpi_stage: number | null;
+  disable_pointer_accel: boolean;
+  reverse_mouse_wheel: boolean;
+  accessibility_granted: boolean;
+}
+
+export interface TrayHardwareChangedEventDto {
+  kind: string;
+  scene_id: string | null;
+  mouse_dpi_stage: number | null;
+  keyboard_profile_index: number | null;
+}
+
+export async function syncMacTrayMenu(payload: TraySyncPayloadDto): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('tray_sync_menu', { payload });
+}
+
+export async function subscribeHidTopologyChanged(handler: () => void): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen('hid-topology-changed', () => handler());
+}
+
+export async function subscribeTrayHardwareChanged(
+  handler: (event: TrayHardwareChangedEventDto) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<TrayHardwareChangedEventDto>('tray-hardware-changed', (ev) => handler(ev.payload));
+}
+
+export async function subscribePointerErgoChanged(
+  handler: (status: PointerErgoStatusDto) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<PointerErgoStatusDto>('pointer-ergo-changed', (ev) => handler(ev.payload));
+}
+
+export async function subscribeWindowDidShow(handler: () => void): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen('window-did-show', () => handler());
+}
+
 export async function updateMacTrayBattery(label: string, percent?: number): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('tray_update_battery', { label, percent: percent ?? null });
@@ -325,6 +383,9 @@ export interface FrontmostAppEventDto {
   bundle_id: string;
   name: string;
   matched_scene_id: string | null;
+  mouse_dpi_stage: number | null;
+  keyboard_profile_index: number | null;
+  accel_override: boolean | null;
   applied_in_backend: boolean;
 }
 

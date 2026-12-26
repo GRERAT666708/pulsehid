@@ -13,6 +13,7 @@ use hid_bridge::HidBridgeState;
 use monitor::MonitorState;
 use pointer_ergo::PointerErgoState;
 use tauri::{Emitter, Manager, Theme, WebviewWindow, WindowEvent};
+use tray::TraySyncState;
 
 #[tauri::command]
 fn window_set_theme(window: WebviewWindow, mode: String) -> Result<(), String> {
@@ -35,22 +36,30 @@ fn main() {
         .manage(MonitorState::default())
         .manage(AutoSceneState::default())
         .manage(PointerErgoState::default())
+        .manage(TraySyncState::default())
         .setup(|app| {
             tray::setup_tray(app)?;
             monitor::spawn_background_monitor(app.handle().clone());
             app_watcher::spawn_app_watcher(app.handle().clone());
+            hid_bridge::spawn_topology_watcher(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
             // Keep app running quietly in macOS menu bar when user closes the main window,
             // and stop any live keyboard travel telemetry / generic input streams immediately.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let bridge = window.state::<HidBridgeState>();
-                bridge.stop_travel_stream();
-                bridge.stop_all_input_streams();
-                let _ = window.emit("window-will-hide", ());
-                let _ = window.hide();
-                api.prevent_close();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let bridge = window.state::<HidBridgeState>();
+                    bridge.stop_travel_stream();
+                    bridge.stop_all_input_streams();
+                    let _ = window.emit("window-will-hide", ());
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+                WindowEvent::Focused(true) => {
+                    let _ = window.emit("window-did-show", ());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -79,6 +88,7 @@ fn main() {
             pointer_ergo::macos_pointer_set_config,
             pointer_ergo::macos_pointer_request_accessibility,
             pointer_ergo::macos_pointer_restore_default,
+            tray::tray_sync_menu,
             tray::tray_update_battery,
             tray::autostart_get_enabled,
             tray::autostart_set_enabled,

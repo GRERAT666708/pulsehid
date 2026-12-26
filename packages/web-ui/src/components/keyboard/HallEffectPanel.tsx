@@ -31,8 +31,17 @@ import {
   startKbTravelStream,
   stopKbTravelStream,
   subscribeKbTravelBatch,
+  subscribeWindowDidShow,
   subscribeWindowWillHide,
 } from '../../transports/tauri.js';
+import { useI18n } from '../../i18n/index.js';
+import {
+  localizeBrandChip,
+  localizeDeviceDisplayName,
+  localizeKeyEntryDisplayLabel,
+  localizeKeymapPresetLabel,
+  localizeLightingEffect,
+} from '../../i18n/catalog-l10n.js';
 import { FloatingSaveBar } from '../common/FloatingSaveBar.js';
 import { VerificationBadge } from '../common/VerificationBadge.js';
 import { AdvancedKeysPanel } from './AdvancedKeysPanel.js';
@@ -46,6 +55,8 @@ export interface HallEffectPanelProps {
   readOnly: boolean;
   busy: boolean;
   handle: HidDeviceHandle | null;
+  availableKeyboards?: Array<{ id: string; label: string }>;
+  onSelectKeyboard?: (id: string) => void;
   profile?: DeviceProfileDefinition | null;
   verificationTier?: VerificationTier;
   state: HallEffectConfigState | null;
@@ -112,6 +123,8 @@ export function HallEffectPanel({
   readOnly,
   busy,
   handle,
+  availableKeyboards = [],
+  onSelectKeyboard,
   profile,
   verificationTier = 'verified',
   state,
@@ -140,6 +153,7 @@ export function HallEffectPanel({
   onImportBackup,
   onSetLiveTravelMode,
 }: HallEffectPanelProps) {
+  const { locale, pick } = useI18n();
   const [subTab, setSubTab] = useState<KbSubTab>('trigger');
   const [kbThemePref, setKbThemePref] = useState<KbThemePref>(() => {
     try {
@@ -175,6 +189,7 @@ export function HallEffectPanel({
   // Live hardware analog key-travel telemetry state (0xA0 reports)
   const [liveTravelWanted, setLiveTravelWanted] = useState(true);
   const [liveTrackingActive, setLiveTrackingActive] = useState(false);
+  const [resumeLiveTick, setResumeLiveTick] = useState(0);
   const [followPressedKey, setFollowPressedKey] = useState(true);
   const [activeLiveKeyCode, setActiveLiveKeyCode] = useState<string | null>(null);
   const [liveTravelMap, setLiveTravelMap] = useState<Record<string, number>>({});
@@ -308,6 +323,7 @@ export function HallEffectPanel({
     let cancelled = false;
     let unlistenBatch: (() => void) | null = null;
     let unlistenHide: (() => void) | null = null;
+    let unlistenShow: (() => void) | null = null;
     let unlistenWebHid: (() => void) | null = null;
 
     const ingestSample = (
@@ -384,6 +400,8 @@ export function HallEffectPanel({
       if (document.hidden && liveEnabledOnDeviceRef.current) {
         shutdownHardware();
         setLiveTrackingActive(false);
+      } else if (!document.hidden && !liveEnabledOnDeviceRef.current) {
+        setResumeLiveTick((t) => t + 1);
       }
     };
 
@@ -411,6 +429,11 @@ export function HallEffectPanel({
             shutdownHardware();
             setLiveTrackingActive(false);
           });
+          unlistenShow = await subscribeWindowDidShow(() => {
+            if (!liveEnabledOnDeviceRef.current) {
+              setResumeLiveTick((t) => t + 1);
+            }
+          });
           if (!cancelled) {
             await startKbTravelStream(handle.info.id);
           }
@@ -436,12 +459,13 @@ export function HallEffectPanel({
       window.removeEventListener('beforeunload', shutdownHardware);
       unlistenBatch?.();
       unlistenHide?.();
+      unlistenShow?.();
       unlistenWebHid?.();
       setLiveTrackingActive(false);
       shutdownHardware();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRealKeyboard, handle?.info.id, state?.activeProfile, subTab, liveTravelWanted, readOnly]);
+  }, [isRealKeyboard, handle?.info.id, state?.activeProfile, subTab, liveTravelWanted, readOnly, resumeLiveTick]);
 
   useEffect(() => {
     const clearAllPressed = () => {
@@ -488,21 +512,29 @@ export function HallEffectPanel({
     return (
       <section className="card empty-hero">
         <div className="empty-icon">⌨️</div>
-        <h2>尚未检测到兼容磁轴 / 客制化键盘</h2>
+        <h2>{pick('尚未检测到兼容磁轴 / 客制化键盘', 'No Compatible Hall-Effect / Custom Keyboard Detected')}</h2>
         <p className="muted" style={{ maxWidth: 560, textAlign: 'center' }}>
-          插入 USB-C 键盘后将自动发现：<strong>全部 30 款迈从 glw 磁轴键盘</strong>（Ace 60 / Ace 68 / Ace 75 / Jet 75 / Mix 87 / G75 / G87 / K99 等）将直连原生磁轴旗舰工作台（含真硬件 SOCD / RS / LT / DKS / 宏 / 单键 RGB），其余{' '}
-          <strong>Wooting / ATK / Keychron / AULA / VIA 等 16 品牌键盘</strong>通过多品牌桥接层安全接入。
+          {pick(
+            <>
+              插入 USB-C 键盘后将自动发现：<strong>全部 30 款迈从 glw 磁轴键盘</strong>（Ace 60 / Ace 68 / Ace 75 / Jet 75 / Mix 87 / G75 / G87 / K99 等）将直连原生磁轴旗舰工作台（含真硬件 SOCD / RS / LT / DKS / 宏 / 单键 RGB），其余{' '}
+              <strong>Wooting / ATK / Keychron / AULA / VIA 等 16 品牌键盘</strong>通过多品牌桥接层安全接入。
+            </>,
+            <>
+              Plug in a USB-C keyboard to auto-connect: <strong>30 MCHOSE glw Hall-Effect keyboards</strong> (Ace 60 / Ace 68 / Ace 75 / Jet 75 / Mix 87 / G75 / G87 / K99) open the full native Hall-Effect studio (SOCD, RS, LT, DKS, Macros, Per-Key RGB), while{' '}
+              <strong>Wooting, ATK, Keychron, AULA, QMK/VIA & 16 brands</strong> connect safely via the multi-brand bridge.
+            </>,
+          )}
         </p>
         <div className="badge-row" style={{ marginTop: 14, justifyContent: 'center' }}>
           <button className="btn primary" disabled={busy} onClick={onConnectKeyboard}>
-            连接键盘（30 款迈从 + 16 品牌）
+            {pick('连接键盘（30 款迈从 + 16 品牌）', 'Connect Keyboard (30 MCHOSE + 16 Brands)')}
           </button>
           <button className="btn" disabled={busy} onClick={onLoadVirtualKeyboard}>
-            加载虚拟 Ace 68 演示
+            {pick('加载虚拟 Ace 68 演示', 'Load Virtual Ace 68 Demo')}
           </button>
           {onOpenDeviceReport && (
             <button className="btn ghost" onClick={onOpenDeviceReport}>
-              上报我的设备
+              {pick('上报我的设备', 'Report My Device')}
             </button>
           )}
         </div>
@@ -510,7 +542,7 @@ export function HallEffectPanel({
           <div className="brand-chip-wall">
             {kbBrands.brands.map((b) => (
               <span key={b} className="brand-chip">
-                {b}
+                {localizeBrandChip(b, locale)}
               </span>
             ))}
           </div>
@@ -631,7 +663,12 @@ export function HallEffectPanel({
         !parsed.config ||
         !Array.isArray(parsed.config.keys)
       ) {
-        throw new Error('JSON 格式不匹配（需要 PulseHID 磁轴备份文件）');
+        throw new Error(
+          pick(
+            'JSON 格式不匹配（需要 PulseHID 磁轴备份文件）',
+            'Invalid JSON format (expected a PulseHID Hall-Effect backup file)',
+          ),
+        );
       }
       onImportBackup(parsed);
     } catch (err) {
@@ -662,16 +699,21 @@ export function HallEffectPanel({
       <div className="panel-header-bar">
         <div>
           <h2 className="panel-title">
-            {profile?.displayName ?? handle?.info.productName ?? 'Ace 68 Air-III'}
+            {localizeDeviceDisplayName(
+              profile?.displayName ?? handle?.info.productName ?? 'Ace 68 Air-III',
+              locale,
+            )}
             <VerificationBadge tier={verificationTier} />
-            <span className="pill-tag">原生 glw 旗舰</span>
-            <span className="pill-tag">固件 {state.firmwareVersion ?? '-'}</span>
+            <span className="pill-tag">{pick('原生 glw 旗舰', 'Native glw')}</span>
+            <span className="pill-tag">
+              {pick('固件', 'FW')} {state.firmwareVersion ?? '-'}
+            </span>
             <span className="pill-tag">{state.pollingRateHz} Hz</span>
           </h2>
           <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
             {handle
-              ? `${formatHex(handle.info.vendorId)}:${formatHex(handle.info.productId)} · ${heCaps?.layoutName ?? `${state.keys.length} 键磁轴`}`
-              : `${state.keys.length} 键磁轴`}
+              ? `${formatHex(handle.info.vendorId)}:${formatHex(handle.info.productId)} · ${heCaps?.layoutName ?? pick(`${state.keys.length} 键磁轴`, `${state.keys.length}-Key Hall-Effect`)}`
+              : pick(`${state.keys.length} 键磁轴`, `${state.keys.length}-Key Hall-Effect`)}
             {state.buildDate ? ` · ${state.buildDate}` : ''}
           </p>
         </div>
@@ -682,43 +724,68 @@ export function HallEffectPanel({
               className={`seg-btn ${subTab === 'trigger' ? 'active' : ''}`}
               onClick={() => setSubTab('trigger')}
             >
-              磁轴行程
+              {pick('磁轴行程', 'Actuation & RT')}
             </button>
             <button
               className={`seg-btn ${subTab === 'keymap' ? 'active' : ''}`}
               onClick={() => setSubTab('keymap')}
             >
-              改键与备份
+              {pick('改键与备份', 'Keymap & Backup')}
             </button>
             <button
               className={`seg-btn ${subTab === 'advanced' ? 'active' : ''}`}
               onClick={() => setSubTab('advanced')}
             >
-              高级按键
+              {pick('高级按键', 'Advanced Keys')}
             </button>
             <button
               className={`seg-btn ${subTab === 'macros' ? 'active' : ''}`}
               onClick={() => setSubTab('macros')}
             >
-              板载宏
+              {pick('板载宏', 'Macros')}
             </button>
             <button
               className={`seg-btn ${subTab === 'lighting' ? 'active' : ''}`}
               onClick={() => setSubTab('lighting')}
             >
-              RGB 灯光
+              {pick('RGB 灯光', 'RGB Lighting')}
             </button>
           </div>
           <button
             className="btn danger"
             disabled={busy || readOnly}
-            title="鼠标一键救场：将全部按键恢复为 1.50mm 并关闭 Rapid Trigger"
+            title={pick(
+              '鼠标一键救场：将全部按键恢复为 1.50mm 并关闭 Rapid Trigger',
+              'One-click recovery: reset all keys to 1.50mm actuation with Rapid Trigger off',
+            )}
             onClick={onApplySafeTypingPreset}
           >
-            🛟 1.5mm 急救
+            {pick('🛟 1.5mm 急救', '🛟 1.5mm Safe Reset')}
           </button>
         </div>
       </div>
+
+      {/* Multi-Keyboard Quick Switcher (shown only when >= 2 keyboards are plugged in) */}
+      {availableKeyboards.length >= 2 && onSelectKeyboard && (
+        <div className="device-switcher-bar">
+          <span className="muted" style={{ fontSize: 12 }}>
+            {pick(`已接入 ${availableKeyboards.length} 把键盘：`, `${availableKeyboards.length} Keyboards Connected:`)}
+          </span>
+          <div className="pill-group">
+            {availableKeyboards.map((kb) => (
+              <button
+                key={kb.id}
+                type="button"
+                className={`pill ${handle?.info.id === kb.id ? 'active' : ''}`}
+                disabled={busy}
+                onClick={() => onSelectKeyboard(kb.id)}
+              >
+                {localizeDeviceDisplayName(kb.label, locale)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Profile + Mac Mode Strip */}
       <div className="row" style={{ marginBottom: 0 }}>
@@ -744,10 +811,10 @@ export function HallEffectPanel({
               onChange={(e) => onToggleMacMode(e.target.checked)}
               style={{ marginRight: 6 }}
             />
-            macOS 键位模式
+            {pick('macOS 键位模式', 'macOS Layout Mode')}
           </label>
           <button className="btn ghost" disabled={busy || !handle} onClick={onRefresh}>
-            ↻ 刷新
+            {pick('↻ 刷新', '↻ Refresh')}
           </button>
         </div>
       </div>
@@ -757,41 +824,65 @@ export function HallEffectPanel({
         <div className="row" style={{ marginBottom: 10 }}>
           <span className="muted" style={{ fontSize: 12 }}>
             {subTab === 'trigger' &&
-              `已选 ${selectedCodes.length} 键 · 支持鼠标拖拽拉框批量选键，或按住 ⌘/Shift 点选`}
+              pick(
+                `已选 ${selectedCodes.length} 键 · 支持鼠标拖拽拉框批量选键，或按住 ⌘/Shift 点选`,
+                `${selectedCodes.length} key(s) selected · Drag to marquee-select or hold ⌘/Shift to multi-select`,
+              )}
             {subTab === 'keymap' &&
-              `当前编辑：${keymapLayer === 0 ? '基础层 (Layer 0)' : 'Fn 组合层 (Layer 1)'} · 点击任意键即可改键`}
+              pick(
+                `当前编辑：${keymapLayer === 0 ? '基础层 (Layer 0)' : 'Fn 组合层 (Layer 1)'} · 点击任意键即可改键`,
+                `Editing: ${keymapLayer === 0 ? 'Base Layer (Layer 0)' : 'Fn Layer (Layer 1)'} · Click any key to remap`,
+              )}
             {subTab === 'advanced' &&
-              `高级磁轴总览（SOCD / RS / LT / MT / TGL / DKS）· 点击任意键作为 Mod-Tap / Toggle / DKS 目标`}
+              pick(
+                `高级磁轴总览（SOCD / RS / LT / MT / TGL / DKS）· 点击任意键作为 Mod-Tap / Toggle / DKS 目标`,
+                `Advanced Hall-Effect Overview (SOCD / RS / LT / MT / TGL / DKS) · Click any key as Mod-Tap / Toggle / DKS target`,
+              )}
             {subTab === 'macros' &&
-              `点击任意键选中绑定目标（当前选中：[${primarySelected?.label ?? '-'}]）`}
+              pick(
+                `点击任意键选中绑定目标（当前选中：[${primarySelected?.label ?? '-'}]）`,
+                `Click any key to select macro target (Selected: [${primarySelected?.label ?? '-'}])`,
+              )}
             {subTab === 'lighting' &&
               (paintMode
-                ? `🖌 单键涂色画板进行中 · 单击或按住拖拽涂色（当前画笔 ${brushColor.toUpperCase()}）`
-                : `实时灯光氛围预览 · 当前灯效：${KB_LIGHTING_EFFECTS.find((e) => e.id === state.lighting.effectId)?.name ?? '自定义'}`)}
+                ? pick(
+                    `🖌 单键涂色画板进行中 · 单击或按住拖拽涂色（当前画笔 ${brushColor.toUpperCase()}）`,
+                    `🖌 Per-Key Painter active · Click or drag to paint (Brush ${brushColor.toUpperCase()})`,
+                  )
+                : pick(
+                    `实时灯光氛围预览 · 当前灯效：${KB_LIGHTING_EFFECTS.find((e) => e.id === state.lighting.effectId)?.name ?? '自定义'}`,
+                    `Live Lighting Preview · Effect: ${localizeLightingEffect(state.lighting.effectId, KB_LIGHTING_EFFECTS.find((e) => e.id === state.lighting.effectId)?.name ?? 'Custom', locale)}`,
+                  ))}
           </span>
           <div className="badge-row">
             {subTab === 'trigger' && (
               <>
                 <button className="mini-chip" onClick={() => selectPreset('wasd')}>
-                  选 WASD
+                  {pick('选 WASD', 'WASD')}
                 </button>
                 <button className="mini-chip" onClick={() => selectPreset('alpha')}>
-                  选字母区
+                  {pick('选字母区', 'Alphas')}
                 </button>
                 <button className="mini-chip" onClick={() => selectPreset('all')}>
-                  全选 {state.keys.length} 键
+                  {pick(`全选 ${state.keys.length} 键`, `All ${state.keys.length}`)}
                 </button>
               </>
             )}
-            <div className="theme-pills" title="切换键盘客制化配色（自动模式随系统浅/深切换）">
+            <div
+              className="theme-pills"
+              title={pick(
+                '切换键盘客制化配色（自动模式随系统浅/深切换）',
+                'Switch keyboard colorway (Auto pairs Silver in Light mode & Graphite in Dark mode)',
+              )}
+            >
               {(
                 [
-                  ['auto', '自动'],
-                  ['oblivion', '石墨灰'],
-                  ['silver', '银白铝'],
-                  ['obsidian', '黑曜石'],
+                  ['auto', '自动', 'Auto'],
+                  ['oblivion', '石墨灰', 'Graphite'],
+                  ['silver', '银白铝', 'Silver'],
+                  ['obsidian', '黑曜石', 'Obsidian'],
                 ] as const
-              ).map(([id, label]) => (
+              ).map(([id, zhLbl, enLbl]) => (
                 <button
                   key={id}
                   type="button"
@@ -805,7 +896,7 @@ export function HallEffectPanel({
                     }
                   }}
                 >
-                  {label}
+                  {pick(zhLbl, enLbl)}
                 </button>
               ))}
             </div>
@@ -841,15 +932,15 @@ export function HallEffectPanel({
         <div className="grid-2 fade-in">
           <section className="card">
             <h3 style={{ marginTop: 0 }}>
-              触发行程与 Rapid Trigger（
+              {pick('触发行程与 Rapid Trigger（', 'Actuation & Rapid Trigger (')}
               {selectedCodes.length === 1
                 ? primarySelected?.label ?? '-'
-                : `批量 ${selectedCodes.length} 键`}
-              ）
+                : pick(`批量 ${selectedCodes.length} 键`, `${selectedCodes.length} keys`)}
+              {pick('）', ')')}
             </h3>
 
             <div className="row">
-              <span className="muted">触发行程（Actuation）</span>
+              <span className="muted">{pick('触发行程（Actuation）', 'Actuation Point')}</span>
               <strong>{draftActuation.toFixed(2)} mm</strong>
             </div>
             <input
@@ -886,8 +977,13 @@ export function HallEffectPanel({
 
             <label className="toggle-row" style={{ marginBottom: 10 }}>
               <div>
-                <strong>Rapid Trigger（快速触发 · mode=1）</strong>
-                <div className="muted" style={{ fontSize: 12 }}>抬起即重置、再按即触发，FPS 急停核心</div>
+                <strong>{pick('Rapid Trigger（快速触发 · mode=1）', 'Rapid Trigger (mode=1)')}</strong>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  {pick(
+                    '抬起即重置、再按即触发，FPS 急停核心',
+                    'Dynamic reset on lift and instant re-trigger on press',
+                  )}
+                </div>
               </div>
               <input
                 type="checkbox"
@@ -905,8 +1001,15 @@ export function HallEffectPanel({
               <>
                 <label className="toggle-row" style={{ marginBottom: 12 }}>
                   <div>
-                    <strong>连续快速触发（Continuous RT · mode=2）</strong>
-                    <div className="muted" style={{ fontSize: 11 }}>首次触发后全程启用动态重置直至完全抬起</div>
+                    <strong>
+                      {pick('连续快速触发（Continuous RT · mode=2）', 'Continuous Rapid Trigger (mode=2)')}
+                    </strong>
+                    <div className="muted" style={{ fontSize: 11 }}>
+                      {pick(
+                        '首次触发后全程启用动态重置直至完全抬起',
+                        'Keeps dynamic RT active across full travel until fully released',
+                      )}
+                    </div>
                   </div>
                   <input
                     type="checkbox"
@@ -920,7 +1023,9 @@ export function HallEffectPanel({
                 </label>
 
                 <div className="row">
-                  <span className="muted">RT 按下 / 抬起灵敏度</span>
+                  <span className="muted">
+                    {pick('RT 按下 / 抬起灵敏度', 'RT Press / Release Sensitivity')}
+                  </span>
                   <strong>
                     {draftRtPress.toFixed(2)} / {draftRtRelease.toFixed(2)} mm
                   </strong>
@@ -957,7 +1062,7 @@ export function HallEffectPanel({
             )}
 
             <div className="row">
-              <span className="muted">顶部 / 底部死区（Dead Zone）</span>
+              <span className="muted">{pick('顶部 / 底部死区（Dead Zone）', 'Top / Bottom Dead Zone')}</span>
               <strong>
                 {draftTopDz.toFixed(2)} / {draftBottomDz.toFixed(2)} mm
               </strong>
@@ -993,14 +1098,17 @@ export function HallEffectPanel({
 
             {confirmBulkDanger && (
               <div className="danger-box" style={{ marginTop: 14 }}>
-                <strong>防误触二次确认：</strong>你正在将 {selectedCodes.length} 键批量设为{' '}
-                {draftActuation.toFixed(2)}mm（&lt; 0.15mm），可能造成轻放即误触。确认写入？
+                <strong>{pick('防误触二次确认：', 'Ultra-Low Actuation Confirmation: ')}</strong>
+                {pick(
+                  `你正在将 ${selectedCodes.length} 键批量设为 ${draftActuation.toFixed(2)}mm（< 0.15mm），可能造成轻放即误触。确认写入？`,
+                  `You are setting ${selectedCodes.length} keys to ${draftActuation.toFixed(2)}mm (< 0.15mm), which may trigger on light finger rest. Proceed?`,
+                )}
                 <div className="badge-row" style={{ marginTop: 8 }}>
                   <button className="btn danger" onClick={() => handleApplyTrigger(true)}>
-                    确认写入极低行程
+                    {pick('确认写入极低行程', 'Confirm Write')}
                   </button>
                   <button className="btn" onClick={() => setConfirmBulkDanger(false)}>
-                    取消
+                    {pick('取消', 'Cancel')}
                   </button>
                 </div>
               </div>
@@ -1059,33 +1167,35 @@ export function HallEffectPanel({
           <div className="grid-2">
             <section className="card">
               <div className="row">
-                <h3 style={{ margin: 0 }}>层切换与当前键位</h3>
+                <h3 style={{ margin: 0 }}>{pick('层切换与当前键位', 'Layer & Selected Key')}</h3>
                 <div className="segmented-tabs">
                   <button
                     className={`seg-btn ${keymapLayer === 0 ? 'active' : ''}`}
                     onClick={() => setKeymapLayer(0)}
                   >
-                    基础层
+                    {pick('基础层', 'Base Layer')}
                   </button>
                   <button
                     className={`seg-btn ${keymapLayer === 1 ? 'active' : ''}`}
                     onClick={() => setKeymapLayer(1)}
                   >
-                    Fn 组合层
+                    {pick('Fn 组合层', 'Fn Layer')}
                   </button>
                 </div>
               </div>
 
               <div className="row">
-                <span className="muted">当前选中物理键</span>
+                <span className="muted">{pick('当前选中物理键', 'Selected Physical Key')}</span>
                 <strong>
-                  {primarySelected.label}（PCB 槽位 #{primarySelected.matrixIndex}）
+                  {primarySelected.label} ({pick('PCB 槽位', 'Matrix')} #{primarySelected.matrixIndex})
                 </strong>
               </div>
               <div className="row">
-                <span className="muted">当前映射结果</span>
+                <span className="muted">{pick('当前映射结果', 'Current Mapping')}</span>
                 <strong style={{ color: 'var(--accent-text)' }}>
-                  {selectedKeymapEntry?.displayLabel ?? primarySelected.label}
+                  {selectedKeymapEntry
+                    ? localizeKeyEntryDisplayLabel(selectedKeymapEntry.displayLabel, locale)
+                    : primarySelected.label}
                 </strong>
               </div>
 
@@ -1095,16 +1205,22 @@ export function HallEffectPanel({
                 disabled={readOnly || busy}
                 onClick={() => onResetKeyToFactory(keymapLayer, primarySelected.matrixIndex)}
               >
-                ↺ 一键恢复此键出厂默认（按 0x07 出厂表）
+                {pick('↺ 一键恢复此键出厂默认（按 0x07 出厂表）', '↺ Reset Key to Factory Default (0x07)')}
               </button>
             </section>
 
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>快捷改键（点击即写入板载）</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('快捷改键（点击即写入板载）', 'Quick Remap (Writes Immediately)')}
+              </h3>
               {(['mac', 'fn', 'basic'] as const).map((cat) => (
                 <div key={cat} style={{ marginBottom: 12 }}>
                   <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
-                    {cat === 'mac' ? 'macOS 高频快捷键' : cat === 'fn' ? 'F 区与方向键' : '基础修饰键与功能键'}
+                    {cat === 'mac'
+                      ? pick('macOS 高频快捷键', 'macOS Shortcuts')
+                      : cat === 'fn'
+                        ? pick('F 区与方向键', 'Function & Arrow Keys')
+                        : pick('基础修饰键与功能键', 'Modifiers & Basic Keys')}
                   </div>
                   <div className="pill-group">
                     {KEYMAP_QUICK_PRESETS.filter((p) => p.category === cat).map((preset) => (
@@ -1116,7 +1232,7 @@ export function HallEffectPanel({
                           onSetKeyBinding(keymapLayer, primarySelected.matrixIndex, preset.rawBytes)
                         }
                       >
-                        {preset.label}
+                        {localizeKeymapPresetLabel(preset.label, locale)}
                       </button>
                     ))}
                   </div>
@@ -1127,10 +1243,12 @@ export function HallEffectPanel({
 
           <section className="card">
             <div className="row" style={{ marginBottom: 4 }}>
-              <h3 style={{ margin: 0 }}>全键磁轴配置 JSON 备份与恢复（v2）</h3>
+              <h3 style={{ margin: 0 }}>
+                {pick('全键磁轴配置 JSON 备份与恢复（v2）', 'Full Keyboard JSON Backup & Restore (v2)')}
+              </h3>
               <div className="badge-row">
                 <button className="btn" onClick={onExportBackup}>
-                  导出配置 JSON
+                  {pick('导出配置 JSON', 'Export JSON')}
                 </button>
                 <label
                   className="btn primary"
@@ -1139,7 +1257,7 @@ export function HallEffectPanel({
                     pointerEvents: readOnly || busy ? 'none' : 'auto',
                   }}
                 >
-                  导入并恢复 JSON
+                  {pick('导入并恢复 JSON', 'Import & Restore JSON')}
                   <input
                     type="file"
                     accept="application/json,.json"
@@ -1150,7 +1268,10 @@ export function HallEffectPanel({
               </div>
             </div>
             <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-              完整包含全键触发行程、RT、死区、单键 RGB 配色、侧边灯箱与板载宏快照（向后兼容 v0.1/v0.2 备份）。
+              {pick(
+                '完整包含全键触发行程、RT、死区、单键 RGB 配色、侧边灯箱与板载宏快照（向后兼容 v0.1/v0.2 备份）。',
+                'Includes per-key actuation, Rapid Trigger, dead zones, per-key RGB, side light-box, and onboard macros (backward compatible with v0.1/v0.2 backups).',
+              )}
             </p>
             {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
           </section>
@@ -1190,7 +1311,9 @@ export function HallEffectPanel({
         <div className="fade-in">
           <div className="grid-2">
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>24 种内置 RGB 灯效（即点即生效）</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('24 种内置 RGB 灯效（即点即生效）', '24 Built-In RGB Effects')}
+              </h3>
               <div className="preset-grid">
                 {KB_LIGHTING_EFFECTS.map((eff) => (
                   <button
@@ -1199,17 +1322,19 @@ export function HallEffectPanel({
                     disabled={readOnly || busy}
                     onClick={() => onSetLighting({ ...state.lighting, effectId: eff.id })}
                   >
-                    {eff.name}
+                    {localizeLightingEffect(eff.id, eff.name, locale)}
                   </button>
                 ))}
               </div>
             </section>
 
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>主背光亮度、速度与色彩</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('主背光亮度、速度与色彩', 'Backlight Brightness, Speed & Color')}
+              </h3>
 
               <div className="row">
-                <span className="muted">灯光亮度（松手生效）</span>
+                <span className="muted">{pick('灯光亮度（松手生效）', 'Brightness (applies on release)')}</span>
                 <strong>{draftBrightness ?? state.lighting.brightness}%</strong>
               </div>
               <input
@@ -1236,8 +1361,13 @@ export function HallEffectPanel({
               />
 
               <div className="row">
-                <span className="muted">动画速度（松手生效）</span>
-                <strong>档位 {(draftSpeed ?? state.lighting.speed) + 1} / 5</strong>
+                <span className="muted">{pick('动画速度（松手生效）', 'Animation Speed (applies on release)')}</span>
+                <strong>
+                  {pick(
+                    `档位 ${(draftSpeed ?? state.lighting.speed) + 1} / 5`,
+                    `Level ${(draftSpeed ?? state.lighting.speed) + 1} / 5`,
+                  )}
+                </strong>
               </div>
               <input
                 type="range"
@@ -1273,7 +1403,7 @@ export function HallEffectPanel({
                     }
                     style={{ marginRight: 6 }}
                   />
-                  使用自定义单色（关闭则用预设彩虹色盘）
+                  {pick('使用自定义单色（关闭则用预设彩虹色盘）', 'Custom Solid Color (uncheck for preset rainbow)')}
                 </label>
                 <input
                   type="color"
@@ -1336,7 +1466,10 @@ export function HallEffectPanel({
 
       <FloatingSaveBar
         visible={triggerDirty && subTab === 'trigger'}
-        summary={`已修改 ${selectedCodes.length} 颗按键的磁轴触发参数（${draftActuation.toFixed(2)}mm）`}
+        summary={pick(
+          `已修改 ${selectedCodes.length} 颗按键的磁轴触发参数（${draftActuation.toFixed(2)}mm）`,
+          `Modified actuation (${draftActuation.toFixed(2)}mm) for ${selectedCodes.length} key(s)`,
+        )}
         busy={busy}
         readOnly={readOnly}
         onApply={() => handleApplyTrigger(false)}

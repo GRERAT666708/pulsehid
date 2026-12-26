@@ -3,6 +3,7 @@ import { MockHidDeviceHandle, ProtocolWriteBlockedError } from '@pulsehid/hid-co
 import type { MouseStatus } from '@openmouse/protocol/drivers';
 import type { KeyboardStatus } from '@openmouse/keyboard-protocol/drivers';
 import {
+  discoverMouseSessions,
   getAllSupportedKeyboardFilters,
   getAllSupportedMouseFilters,
   OpenMouseBridgedKeyboardAdapter,
@@ -176,5 +177,40 @@ describe('OpenMouse Protocol Bridge', () => {
     expect(kbFilters.length).toBeGreaterThan(15);
     expect(kbFilters.some((f) => f.vendorId === 0x41e4)).toBe(true); // Native MCHOSE
     expect(kbFilters.some((f) => f.vendorId === 0x31e3)).toBe(true); // Wooting
+  });
+
+  it('discovers multiple mice while deduplicating composite HID interfaces per physical device', async () => {
+    const a7v3Main = new MockHidDeviceHandle({
+      id: '/dev/a7v3-ff01',
+      vendorId: 0x3837,
+      productId: 0x1018,
+      productName: 'MCHOSE A7 V3 Pro',
+      usagePage: 0xff01,
+      usage: 0x0001,
+      transportType: 'dongle-2.4g',
+    });
+    const a7v3Aux = new MockHidDeviceHandle({
+      id: '/dev/a7v3-ff0b',
+      vendorId: 0x3837,
+      productId: 0x1018,
+      productName: 'MCHOSE A7 V3 Pro',
+      usagePage: 0xff0b,
+      usage: 0x00c4,
+      transportType: 'dongle-2.4g',
+    });
+    const a7v2 = new MockHidDeviceHandle({
+      id: '/dev/a7v2-ff01',
+      vendorId: 0x3837,
+      productId: 0x100a,
+      productName: 'MCHOSE A7 V2 Pro',
+      usagePage: 0xff01,
+      usage: 0x0001,
+      transportType: 'dongle-2.4g',
+    });
+
+    const sessions = await discoverMouseSessions([a7v3Aux, a7v2, a7v3Main]);
+    expect(sessions.length).toBe(2);
+    const v3 = sessions.find((s) => s.handle.info.productId === 0x1018);
+    expect(v3?.handle.info.id).toBe('/dev/a7v3-ff01');
   });
 });

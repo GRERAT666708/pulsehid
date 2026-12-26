@@ -6,11 +6,17 @@ import type {
 } from '@pulsehid/hid-core';
 import { REALTEK_0X3837_DEVICES } from './realtek-0x3837/devices.js';
 import { Realtek0x3837MouseProtocol } from './realtek-0x3837/protocol.js';
+import {
+  buildMchoseV3ProfileForDescriptor,
+  MCHOSE_V3_MOUSE_DEVICES,
+} from './mchose-v3-mouse/devices.js';
+import { MchoseV3MouseProtocol } from './mchose-v3-mouse/protocol.js';
 import { MCHOSE_0X41E4_KEYBOARDS } from './mchose-0x41e4/devices.js';
 import { Mchose0x41E4HallEffectProtocol } from './mchose-0x41e4/protocol.js';
 
 export const REGISTERED_MOUSE_PROFILES: readonly DeviceProfileDefinition[] = [
   ...REALTEK_0X3837_DEVICES,
+  ...MCHOSE_V3_MOUSE_DEVICES,
 ];
 
 export const REGISTERED_KEYBOARD_PROFILES: readonly DeviceProfileDefinition[] = [
@@ -57,6 +63,10 @@ export function getKeyboardHidFilters(): HidDeviceFilter[] {
 }
 
 export function matchDeviceProfile(info: HidDeviceDescriptor): DeviceProfileDefinition | undefined {
+  // Priority dynamic match for MCHOSE V3 mice/receivers (resolves exact model by productName)
+  const v3Profile = buildMchoseV3ProfileForDescriptor(info);
+  if (v3Profile) return v3Profile;
+
   return REGISTERED_PROFILES.find((p) => {
     if (p.vendorId !== info.vendorId || p.productId !== info.productId) return false;
     const primaryMatch =
@@ -80,6 +90,8 @@ export function createMouseAdapter(profile: DeviceProfileDefinition): MouseProto
   switch (profile.protocolId) {
     case 'realtek-0x3837-mouse':
       return new Realtek0x3837MouseProtocol(profile);
+    case 'mchose-v3-mouse':
+      return new MchoseV3MouseProtocol(profile);
     default:
       throw new Error(`Unsupported mouse protocol: ${profile.protocolId}`);
   }

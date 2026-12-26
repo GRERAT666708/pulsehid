@@ -28,13 +28,19 @@ export interface OpenMouseClientLike {
   setActiveDpiStage?(index: number): Promise<unknown>;
   setDpiStageValue?(index: number, dpi: number, dpiY?: number): Promise<unknown>;
   setDpiStageColor?(index: number, color: string): Promise<unknown>;
-  setLiftOffDistance?(lod: 'Low' | 'Medium' | 'High'): Promise<unknown>;
+  setLiftOffDistance?(lod: string): Promise<unknown>;
   setMotionSync?(enabled: boolean): Promise<unknown>;
   setRippleControl?(enabled: boolean): Promise<unknown>;
   setAngleSnapping?(enabled: boolean): Promise<unknown>;
+  setGlassMode?(enabled: boolean): Promise<unknown>;
+  setPowerMode?(mode: string): Promise<unknown>;
+  setAngleTuning?(degrees: number): Promise<unknown>;
+  setProfile?(oneBased: number): Promise<unknown>;
   setDebounce?(ms: number): Promise<unknown>;
   setDebounceMs?(ms: number): Promise<unknown>;
-  setSleepTimeout?(minutes: number): Promise<unknown>;
+  setDebounceTime?(ms: number): Promise<unknown>;
+  setSleepTimeout?(value: number): Promise<unknown>;
+  getSleepOptions?(): number[];
   setButtonMapping?(button: string, action: string): Promise<unknown>;
   resetButtonMappings?(): Promise<unknown>;
 }
@@ -99,12 +105,17 @@ export function deriveCapabilitiesFromOpenMouse(
   );
   const buttonEntries = status?.buttonMappings ? Object.keys(status.buttonMappings) : [];
 
+  const stageEditor = (ui as { dpiStageEditor?: { minDpi?: number; maxDpi?: number; stepDpi?: number; maxStages?: number } } | undefined)?.dpiStageEditor;
+  const dpiMin = stageEditor?.minDpi ?? 50;
+  const dpiMax = stageEditor?.maxDpi ?? 30000;
+  const dpiStep = stageEditor?.stepDpi ?? 50;
+
   return {
     kind: 'mouse',
-    dpiMin: 50,
-    dpiMax: 30000,
-    dpiStep: 50,
-    maxDpiStages: Math.min(8, Math.max(stageCount, 1)),
+    dpiMin,
+    dpiMax,
+    dpiStep,
+    maxDpiStages: Math.min(8, Math.max(stageEditor?.maxStages ?? stageCount, 1)),
     xyIndependentDpi: Boolean(status?.supportsSeparateDpiAxes),
     pollingRatesHz: ui?.hidePollingCard ? [] : pollingRates,
     lodOptionsMm: lodOptions,
@@ -188,6 +199,10 @@ export function mapOpenMouseStatusToConfig(status: MouseStatus): MouseConfigStat
     extraTelemetry['性能档位'] = status.powerMode;
   }
 
+  const rawSleep = status.sleepTimeout ?? 0;
+  // OpenMouse drivers report sleepTimeout in seconds (e.g. 60, 180, 300, 1800) while legacy ones use minutes
+  const sleepMinutes = rawSleep >= 60 ? Math.round(rawSleep / 60) : rawSleep;
+
   return {
     profileIndex: status.activeProfile ?? 0,
     activeDpiStage,
@@ -203,7 +218,7 @@ export function mapOpenMouseStatusToConfig(status: MouseStatus): MouseConfigStat
     motionSync: Boolean(status.motionSync),
     rippleControl: Boolean(status.rippleControl),
     angleSnapping: Boolean(status.angleSnapping),
-    sleepMinutes: status.sleepTimeout ?? 0,
+    sleepMinutes,
     buttons,
     battery: mapBatteryFromStatus(status),
     firmwareVersion: status.firmware?.[0] ?? undefined,
@@ -391,7 +406,11 @@ export class OpenMouseBridgedMouseAdapter implements MouseProtocolAdapter {
     this.assertWritable('setSensorFlags', opts);
     const ops: string[] = [];
     if (this.client.setLiftOffDistance && this.profile.capabilities.kind === 'mouse' && this.profile.capabilities.lodOptionsMm.length > 0) {
-      await this.client.setLiftOffDistance(mmToLodText(flags.lodMm));
+      try {
+        await this.client.setLiftOffDistance(mmToLodText(flags.lodMm));
+      } catch {
+        await this.client.setLiftOffDistance(`${flags.lodMm} mm`);
+      }
       ops.push(`LOD=${flags.lodMm}mm`);
     }
     if (this.client.setMotionSync && this.profile.capabilities.kind === 'mouse' && this.profile.capabilities.supportsMotionSync) {
@@ -422,6 +441,8 @@ export class OpenMouseBridgedMouseAdapter implements MouseProtocolAdapter {
       await this.client.setDebounce(ms);
     } else if (this.client.setDebounceMs) {
       await this.client.setDebounceMs(ms);
+    } else if (this.client.setDebounceTime) {
+      await this.client.setDebounceTime(ms);
     } else {
       throw new Error(`${this.profile.displayName} 暂不支持写入按键防抖`);
     }
@@ -437,8 +458,24 @@ export class OpenMouseBridgedMouseAdapter implements MouseProtocolAdapter {
     if (!this.client.setSleepTimeout) {
       throw new Error(`${this.profile.displayName} 暂不支持写入自动休眠时间`);
     }
-    await this.client.setSleepTimeout(minutes);
+    const optsList = this.client.getSleepOptions?.() ?? [];
+    const expectsSeconds =
+      optsList.some((v) => v >= 60) || (this.lastStatus?.sleepTimeout ?? 0) >= 60;
+    await this.client.setSleepTimeout(expectsSeconds ? minutes * 60 : minutes);
     this.logInfo(`Set sleep timeout -> ${minutes} min`, opts);
+  }
+
+  async setProfile(
+    _handle: HidDeviceHandle,
+    profileIndex: number,
+    opts?: ProtocolSessionOptions,
+  ): Promise<void> {
+    this.assertWritable('setProfile', opts);
+    if (!this.client.setProfile) {
+      throw new Error(`${this.profile.displayName} 暂不支持切换板载 Profile`);
+    }
+    await this.client.setProfile(profileIndex + 1);
+    this.logInfo(`Switched profile -> ${profileIndex + 1}`, opts);
   }
 
   async setButtonMapping(

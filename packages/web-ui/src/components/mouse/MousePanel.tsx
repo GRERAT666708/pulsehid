@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
   formatHex,
   type DeviceProfileDefinition,
@@ -11,10 +11,26 @@ import {
   type VerificationTier,
 } from '@pulsehid/hid-core';
 import {
-  MOUSE_BUTTON_PRESETS,
+  DOM_CODE_TO_MOUSE_HID_USAGE,
+  encodeMouseKeyCombo,
+  HID_MOD_LALT,
+  HID_MOD_LCTRL,
+  HID_MOD_LGUI,
+  HID_MOD_LSHIFT,
+  MOUSE_BUTTON_PRESET_GROUPS,
   POLLING_RATE_LIST_8K,
   SUPPORTED_BRAND_CATALOG,
 } from '@pulsehid/protocols';
+import { useI18n } from '../../i18n/index.js';
+import {
+  localizeBrandChip,
+  localizeDeviceDisplayName,
+  localizeMouseButtonMappingLabel,
+  localizeMouseButtonName,
+  localizeMousePresetLabel,
+  localizePowerMode,
+  localizeTelemetryKey,
+} from '../../i18n/catalog-l10n.js';
 import type { BluetoothBatteryInfo, TelemetrySnapshotDto } from '../../transports/tauri.js';
 import { FloatingSaveBar } from '../common/FloatingSaveBar.js';
 import { VerificationBadge } from '../common/VerificationBadge.js';
@@ -25,6 +41,8 @@ export interface MousePanelProps {
   readOnly: boolean;
   busy: boolean;
   handle: HidDeviceHandle | null;
+  availableMice?: Array<{ id: string; label: string }>;
+  onSelectMouse?: (id: string) => void;
   profile: DeviceProfileDefinition | null;
   protocolSource: 'native' | 'openmouse-bridge';
   verificationTier: VerificationTier;
@@ -45,7 +63,11 @@ export interface MousePanelProps {
     motionSync: boolean;
     angleSnapping: boolean;
     rippleControl: boolean;
+    glassMode?: boolean;
+    powerMode?: string;
+    angleTuning?: number;
   }) => void;
+  onSetProfile?: (profileIndex: number) => void;
   onSetDebounce: (ms: number) => void;
   onSetSleepMinutes: (minutes: number) => void;
   onSetButtonMapping: (
@@ -67,6 +89,8 @@ export function MousePanel({
   readOnly,
   busy,
   handle,
+  availableMice = [],
+  onSelectMouse,
   profile,
   protocolSource,
   verificationTier,
@@ -83,6 +107,7 @@ export function MousePanel({
   onApplyDpi,
   onSetPollingRate,
   onSetSensorFlags,
+  onSetProfile,
   onSetDebounce,
   onSetSleepMinutes,
   onSetButtonMapping,
@@ -90,43 +115,103 @@ export function MousePanel({
   onExportBackup,
   onImportBackup,
 }: MousePanelProps) {
+  const { locale, pick } = useI18n();
   const [subTab, setSubTab] = useState<MouseSubTab>('performance');
   const [independentXY, setIndependentXY] = useState(false);
   const [draftStages, setDraftStages] = useState<DpiStage[] | null>(null);
   const [draftStageCount, setDraftStageCount] = useState<number | null>(null);
   const [draftDebounce, setDraftDebounce] = useState<number | null>(null);
+  const [draftAngle, setDraftAngle] = useState<number | null>(null);
   const [selectedButton, setSelectedButton] = useState<number>(3); // Default to Side Back button
   const [importError, setImportError] = useState<string | null>(null);
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [capturedCombo, setCapturedCombo] = useState<{
+    modMask: number;
+    hidUsage: number;
+    label: string;
+  } | null>(null);
+
+  // Clear uncommitted drafts whenever active mouse or onboard profile changes (prevents cross-profile overwrite)
+  useEffect(() => {
+    setDraftStages(null);
+    setDraftStageCount(null);
+    setDraftDebounce(null);
+    setDraftAngle(null);
+    setImportError(null);
+    setRecordingShortcut(false);
+    setCapturedCombo(null);
+  }, [handle?.info.id, config?.profileIndex]);
+
+  // Capture arbitrary macOS keyboard combo for mouse button remapping without triggering browser shortcuts
+  useEffect(() => {
+    if (!recordingShortcut) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (
+        ev.key === 'Meta' ||
+        ev.key === 'Control' ||
+        ev.key === 'Shift' ||
+        ev.key === 'Alt'
+      ) {
+        return;
+      }
+      const usage = DOM_CODE_TO_MOUSE_HID_USAGE[ev.code];
+      if (!usage) return;
+      let modMask = 0;
+      if (ev.ctrlKey) modMask |= HID_MOD_LCTRL;
+      if (ev.shiftKey) modMask |= HID_MOD_LSHIFT;
+      if (ev.altKey) modMask |= HID_MOD_LALT;
+      if (ev.metaKey) modMask |= HID_MOD_LGUI;
+      const encoded = encodeMouseKeyCombo(modMask, usage);
+      setCapturedCombo({
+        modMask,
+        hidUsage: usage,
+        label: encoded.label,
+      });
+      setRecordingShortcut(false);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingShortcut]);
 
   if (!config || !handle) {
     const mouseBrands = SUPPORTED_BRAND_CATALOG.find((g) => g.category === 'mouse');
     return (
       <section className="card empty-hero">
         <div className="empty-icon">🖱️</div>
-        <h2>尚未检测到兼容电竞鼠标</h2>
-        <p className="muted" style={{ maxWidth: 520, textAlign: 'center' }}>
-          插入 2.4G 接收器或 USB-C 有线后将自动直连，已覆盖迈从原生真机驱动与{' '}
-          <strong>@openmouse/protocol 100+ 主流电竞鼠标</strong>。如未被识别，可一键脱敏上报描述符。
+        <h2>{pick('尚未检测到兼容电竞鼠标', 'No Compatible Gaming Mouse Detected')}</h2>
+        <p className="muted" style={{ maxWidth: 540, textAlign: 'center' }}>
+          {pick(
+            <>
+              插入 2.4G 接收器或 USB-C 有线后将自动直连，已覆盖迈从原生真机驱动与{' '}
+              <strong>@openmouse/protocol 100+ 主流电竞鼠标</strong>。如未被识别，可一键脱敏上报描述符。
+            </>,
+            <>
+              Plug in a 2.4G receiver or USB-C cable to auto-connect—supporting native verified MCHOSE drivers plus{' '}
+              <strong>100+ gaming mice via @openmouse/protocol</strong>. Not detected? Submit a privacy-redacted device report.
+            </>,
+          )}
         </p>
         <div className="badge-row" style={{ marginTop: 14, justifyContent: 'center' }}>
           <button className="btn primary" disabled={busy} onClick={onConnectMouse}>
-            连接鼠标（100+ 型号）
+            {pick('连接鼠标（100+ 型号）', 'Connect Mouse (100+ Models)')}
           </button>
           <button className="btn" disabled={busy} onClick={onLoadVirtualMouse}>
-            加载虚拟 A7 V2 Pro 演示
+            {pick('加载虚拟 A7 V2 Pro 演示', 'Load Virtual A7 V2 Pro Demo')}
           </button>
           <button className="btn ghost" onClick={onOpenDeviceReport}>
-            上报我的设备
+            {pick('上报我的设备', 'Report My Device')}
           </button>
         </div>
         {mouseBrands && (
           <div className="brand-chip-wall">
             {mouseBrands.brands.slice(0, 18).map((b) => (
               <span key={b} className="brand-chip">
-                {b}
+                {localizeBrandChip(b, locale)}
               </span>
             ))}
-            <span className="brand-chip muted">等 50+ 品牌</span>
+            <span className="brand-chip muted">{pick('等 50+ 品牌', '+ 50+ Brands')}</span>
           </div>
         )}
       </section>
@@ -198,7 +283,12 @@ export function MousePanel({
       const text = await file.text();
       const parsed = JSON.parse(text) as MouseConfigBackupV1;
       if (parsed.schemaVersion !== 1 || !parsed.config || !Array.isArray(parsed.config.dpiStages)) {
-        throw new Error('JSON 格式不匹配（需要 PulseHID 鼠标备份文件）');
+        throw new Error(
+          pick(
+            'JSON 格式不匹配（需要 PulseHID 鼠标备份文件）',
+            'Invalid JSON format (expected a PulseHID mouse backup file)',
+          ),
+        );
       }
       onImportBackup(parsed);
     } catch (err) {
@@ -214,19 +304,26 @@ export function MousePanel({
       <div className="panel-header-bar">
         <div>
           <h2 className="panel-title">
-            {profile?.displayName ?? handle.info.productName}
+            {localizeDeviceDisplayName(profile?.displayName ?? handle.info.productName, locale)}
             <VerificationBadge tier={verificationTier} note={profile?.verificationNote} />
             <span className="pill-tag">
-              {protocolSource === 'native' ? '原生驱动' : 'OpenMouse 桥接'}
+              {protocolSource === 'native'
+                ? pick('原生驱动', 'Native Driver')
+                : pick('OpenMouse 桥接', 'OpenMouse Bridge')}
             </span>
             {config.firmwareVersion && (
-              <span className="pill-tag">固件 {config.firmwareVersion}</span>
+              <span className="pill-tag">
+                {pick('固件', 'FW')} {config.firmwareVersion}
+              </span>
             )}
           </h2>
           <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
-            {formatHex(handle.info.vendorId)}:{formatHex(handle.info.productId)} · 当前{' '}
-            {activeDpiObj?.dpiX ?? 800} DPI · {config.wirelessPollingRateHz} Hz · 电量{' '}
-            {telemetry?.percent ?? config.battery?.percent ?? '--'}%
+            {formatHex(handle.info.vendorId)}:{formatHex(handle.info.productId)} ·{' '}
+            {config.battery?.linkState === 'wired'
+              ? pick('USB-C 有线', 'USB-C Wired')
+              : pick('2.4G 无线', '2.4G Wireless')}{' '}
+            · {activeDpiObj?.dpiX ?? 800} DPI · {config.pollingRateHz} Hz ·{' '}
+            {pick('电量', 'Battery')} {telemetry?.percent ?? config.battery?.percent ?? '--'}%
           </p>
         </div>
 
@@ -236,32 +333,86 @@ export function MousePanel({
               className={`seg-btn ${subTab === 'performance' ? 'active' : ''}`}
               onClick={() => setSubTab('performance')}
             >
-              性能与 DPI
+              {pick('性能与 DPI', 'Performance & DPI')}
             </button>
             {hasButtonsTab && (
               <button
                 className={`seg-btn ${subTab === 'buttons' ? 'active' : ''}`}
                 onClick={() => setSubTab('buttons')}
               >
-                {protocolSource === 'native' ? '6 键可视化改键' : `按键映射 (${config.buttons.length})`}
+                {protocolSource === 'native'
+                  ? pick('6 键可视化改键', '6-Button Remap')
+                  : pick(`按键映射 (${config.buttons.length})`, `Buttons (${config.buttons.length})`)}
               </button>
             )}
             <button
               className={`seg-btn ${subTab === 'power' ? 'active' : ''}`}
               onClick={() => setSubTab('power')}
             >
-              电源与备份
+              {pick('电源与备份', 'Power & Backup')}
             </button>
           </div>
           <button className="btn ghost" disabled={busy} onClick={onRefresh}>
-            ↻ 刷新
+            {pick('↻ 刷新', '↻ Refresh')}
           </button>
         </div>
       </div>
 
+      {availableMice.length >= 2 && onSelectMouse && (
+        <div className="device-switcher-bar">
+          <span className="muted" style={{ fontSize: 12 }}>
+            {pick(`已接入 ${availableMice.length} 只鼠标：`, `${availableMice.length} Mice Connected:`)}
+          </span>
+          <div className="pill-group">
+            {availableMice.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`pill ${handle.info.id === m.id ? 'active' : ''}`}
+                disabled={busy}
+                onClick={() => onSelectMouse(m.id)}
+              >
+                {localizeDeviceDisplayName(m.label, locale)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {protocolSource === 'openmouse-bridge' && readOnly && (
         <div className="notice">
-          🔒 该鼠标通过 <strong>OpenMouse 多品牌桥接层</strong> 接入，默认已开启<strong>只读安全保护</strong>。如需修改参数，请在左下角点击解锁（解锁前可自动保存一份配置快照）。
+          {pick(
+            <>
+              🔒 该鼠标通过 <strong>OpenMouse 多品牌桥接层</strong> 接入，默认已开启<strong>只读安全保护</strong>。如需修改参数，请在左下角点击解锁（解锁前可自动保存一份配置快照）。
+            </>,
+            <>
+              🔒 Connected via the <strong>OpenMouse Multi-Brand Bridge</strong> with{' '}
+              <strong>Safe Read-Only Mode</strong> enabled by default. Unlock writes in the bottom-left sidebar when ready (optional auto-backup snapshot before unlocking).
+            </>,
+          )}
+        </div>
+      )}
+
+      {caps.maxProfiles && caps.maxProfiles > 1 && onSetProfile && (
+        <div className="row" style={{ marginBottom: 0 }}>
+          <div className="pill-group">
+            {Array.from({ length: config.profileCount ?? caps.maxProfiles }, (_, idx) => (
+              <button
+                key={idx}
+                className={`pill ${config.profileIndex === idx ? 'active' : ''}`}
+                disabled={readOnly || busy}
+                onClick={() => onSetProfile(idx)}
+              >
+                Profile {idx + 1}
+              </button>
+            ))}
+          </div>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {pick(
+              '板载多配置槽位（切换即时同步 DPI、传感与按键映射）',
+              'Onboard profile slots (switches DPI, sensor & button bindings)',
+            )}
+          </span>
         </div>
       )}
 
@@ -271,9 +422,12 @@ export function MousePanel({
           <section className="card">
             <div className="row">
               <div>
-                <h3 style={{ margin: 0 }}>多档位 DPI 与精确调节</h3>
+                <h3 style={{ margin: 0 }}>{pick('多档位 DPI 与精确调节', 'Multi-Stage DPI')}</h3>
                 <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
-                  点击卡片标题栏可即刻切换当前激活档位；调整数值后在底部浮条点击「写入板载内存」生效。
+                  {pick(
+                    '点击卡片标题栏可即刻切换当前激活档位；调整数值后在底部浮条点击「写入板载内存」生效。',
+                    'Click a stage pill to switch active DPI immediately; click "Write to Onboard Memory" below after editing values.',
+                  )}
                 </p>
               </div>
               <div className="badge-row">
@@ -285,7 +439,7 @@ export function MousePanel({
                       onChange={(e) => setIndependentXY(e.target.checked)}
                       style={{ marginRight: 6 }}
                     />
-                    X / Y 独立轴
+                    {pick('X / Y 独立轴', 'Independent X / Y')}
                   </label>
                 )}
                 {caps.maxDpiStages > 1 && (
@@ -297,7 +451,7 @@ export function MousePanel({
                   >
                     {Array.from({ length: Math.min(caps.maxDpiStages, stages.length) }, (_, idx) => idx + 1).map((n) => (
                       <option key={n} value={n}>
-                        启用 {n} 档
+                        {pick(`启用 ${n} 档`, `${n} Stage${n > 1 ? 's' : ''}`)}
                       </option>
                     ))}
                   </select>
@@ -322,7 +476,8 @@ export function MousePanel({
                         onClick={() => onSwitchActiveDpiStage(stage.index)}
                       >
                         <span className="color-dot" style={{ background: color }} />
-                        档位 {stage.index + 1} {isAct ? '· 激活' : ''}
+                        {pick(`档位 ${stage.index + 1}`, `Stage ${stage.index + 1}`)}{' '}
+                        {isAct ? pick('· 激活', '· Active') : ''}
                       </button>
 
                       <div className="num-input-group">
@@ -348,9 +503,9 @@ export function MousePanel({
                             <input
                               type="number"
                               className="num-input"
-                              min={50}
-                              max={26000}
-                              step={50}
+                              min={caps.dpiMin}
+                              max={caps.dpiMax}
+                              step={caps.dpiStep}
                               disabled={readOnly || busy}
                               value={stage.dpiY}
                               onChange={(e) =>
@@ -382,9 +537,9 @@ export function MousePanel({
                     {independentXY && (
                       <input
                         type="range"
-                        min={50}
-                        max={26000}
-                        step={50}
+                        min={caps.dpiMin}
+                        max={caps.dpiMax}
+                        step={caps.dpiStep}
                         disabled={readOnly || busy}
                         value={stage.dpiY}
                         onChange={(e) => updateStageDpi(stage.index, 'y', Number(e.target.value))}
@@ -414,17 +569,22 @@ export function MousePanel({
           {/* Polling Rate & Sensor Controls */}
           <div className="grid-2">
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>回报率与传感器精度（即点即生效）</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('回报率与传感器精度（即点即生效）', 'Polling Rate & Sensor Precision')}
+              </h3>
               {caps.pollingRatesHz.length > 0 && (
                 <div style={{ marginBottom: 16 }}>
                   <div className="muted" style={{ marginBottom: 8 }}>
-                    回报率（有线：{config.wiredPollingRateHz} Hz · 无线：{config.wirelessPollingRateHz} Hz）
+                    {pick(
+                      `回报率（当前${config.battery?.linkState === 'wired' ? '有线' : '无线'}：${config.pollingRateHz} Hz · 有线 ${config.wiredPollingRateHz} / 无线 ${config.wirelessPollingRateHz} Hz）`,
+                      `Polling Rate (${config.battery?.linkState === 'wired' ? 'Wired' : 'Wireless'}: ${config.pollingRateHz} Hz · Wired ${config.wiredPollingRateHz} / 2.4G ${config.wirelessPollingRateHz} Hz)`,
+                    )}
                   </div>
                   <div className="pill-group">
                     {pollingOptions.map((hz) => (
                       <button
                         key={hz}
-                        className={`pill ${config.wirelessPollingRateHz === hz ? 'active' : ''}`}
+                        className={`pill ${config.pollingRateHz === hz ? 'active' : ''}`}
                         disabled={readOnly || busy}
                         onClick={() => onSetPollingRate(hz, hz)}
                       >
@@ -437,7 +597,7 @@ export function MousePanel({
 
               {caps.lodOptionsMm.length > 0 && (
                 <div className="row">
-                  <span className="muted">静默高度（LOD）</span>
+                  <span className="muted">{pick('静默高度（LOD）', 'Lift-Off Distance (LOD)')}</span>
                   <div className="pill-group">
                     {caps.lodOptionsMm.map((mm) => (
                       <button
@@ -450,6 +610,9 @@ export function MousePanel({
                             motionSync: config.motionSync,
                             angleSnapping: config.angleSnapping,
                             rippleControl: config.rippleControl,
+                            glassMode: config.glassMode,
+                            powerMode: config.powerMode,
+                            angleTuning: config.angleTuning,
                           })
                         }
                       >
@@ -460,10 +623,109 @@ export function MousePanel({
                 </div>
               )}
 
+              {caps.powerModes && caps.powerModes.length > 0 && (
+                <div className="row">
+                  <span className="muted">{pick('传感器性能档位', 'Sensor Power Mode')}</span>
+                  <div className="pill-group">
+                    {caps.powerModes.map((mode) => (
+                      <button
+                        key={mode}
+                        className={`pill ${config.powerMode === mode ? 'active' : ''}`}
+                        disabled={readOnly || busy}
+                        onClick={() =>
+                          onSetSensorFlags({
+                            lodMm: config.lodMm,
+                            motionSync: config.motionSync,
+                            angleSnapping: config.angleSnapping,
+                            rippleControl: config.rippleControl,
+                            glassMode: config.glassMode,
+                            powerMode: mode,
+                            angleTuning: config.angleTuning,
+                          })
+                        }
+                      >
+                        {localizePowerMode(mode, locale)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {caps.supportsAngleTuning && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="row" style={{ marginBottom: 4 }}>
+                    <span className="muted">{pick('传感器角度微调（Angle Tuning）', 'Sensor Angle Tuning')}</span>
+                    <div className="badge-row">
+                      <strong>{(draftAngle ?? config.angleTuning ?? 0) > 0 ? `+${draftAngle ?? config.angleTuning ?? 0}°` : `${draftAngle ?? config.angleTuning ?? 0}°`}</strong>
+                      {(config.angleTuning ?? 0) !== 0 && (
+                        <button
+                          type="button"
+                          className="mini-chip"
+                          disabled={readOnly || busy}
+                          onClick={() =>
+                            onSetSensorFlags({
+                              lodMm: config.lodMm,
+                              motionSync: config.motionSync,
+                              angleSnapping: config.angleSnapping,
+                              rippleControl: config.rippleControl,
+                              glassMode: config.glassMode,
+                              powerMode: config.powerMode,
+                              angleTuning: 0,
+                            })
+                          }
+                        >
+                          {pick('归零', 'Reset 0°')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={-30}
+                    max={30}
+                    step={1}
+                    disabled={readOnly || busy}
+                    value={draftAngle ?? config.angleTuning ?? 0}
+                    onChange={(e) => setDraftAngle(Number(e.target.value))}
+                    onPointerUp={() => {
+                      if (draftAngle !== null && draftAngle !== (config.angleTuning ?? 0)) {
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: config.motionSync,
+                          angleSnapping: config.angleSnapping,
+                          rippleControl: config.rippleControl,
+                          glassMode: config.glassMode,
+                          powerMode: config.powerMode,
+                          angleTuning: draftAngle,
+                        });
+                      }
+                      setDraftAngle(null);
+                    }}
+                    onKeyUp={() => {
+                      if (draftAngle !== null && draftAngle !== (config.angleTuning ?? 0)) {
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: config.motionSync,
+                          angleSnapping: config.angleSnapping,
+                          rippleControl: config.rippleControl,
+                          glassMode: config.glassMode,
+                          powerMode: config.powerMode,
+                          angleTuning: draftAngle,
+                        });
+                      }
+                      setDraftAngle(null);
+                    }}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              )}
+
               {caps.debounceMaxMs > 0 && (
                 <>
                   <div className="row">
-                    <span className="muted">按键防抖（Debounce · 松手生效）</span>
+                    <span className="muted">
+                      {pick('按键防抖（Debounce · 松手生效）', 'Click Debounce (applies on release)')}
+                    </span>
                     <strong>{draftDebounce ?? config.debounceMs} ms</strong>
                   </div>
                   <input
@@ -493,13 +755,18 @@ export function MousePanel({
             </section>
 
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>传感器算法与休眠策略</h3>
+              <h3 style={{ marginTop: 0 }}>{pick('传感器算法与休眠策略', 'Sensor Features & Sleep')}</h3>
               <div className="toggle-list">
                 {caps.supportsMotionSync && (
                   <label className="toggle-row">
                     <div>
-                      <strong>Motion Sync（移动同步）</strong>
-                      <div className="muted" style={{ fontSize: 12 }}>对齐传感器采样与 USB 轮询周期，轨迹更顺滑</div>
+                      <strong>{pick('Motion Sync（移动同步）', 'Motion Sync')}</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {pick(
+                          '对齐传感器采样与 USB 轮询周期，轨迹更顺滑',
+                          'Aligns sensor frames with USB polling intervals for smoother tracking',
+                        )}
+                      </div>
                     </div>
                     <input
                       type="checkbox"
@@ -511,6 +778,9 @@ export function MousePanel({
                           motionSync: e.target.checked,
                           angleSnapping: config.angleSnapping,
                           rippleControl: config.rippleControl,
+                          glassMode: config.glassMode,
+                          powerMode: config.powerMode,
+                          angleTuning: config.angleTuning,
                         })
                       }
                     />
@@ -520,8 +790,13 @@ export function MousePanel({
                 {caps.supportsAngleSnapping && (
                   <label className="toggle-row">
                     <div>
-                      <strong>直线修正（Angle Snapping）</strong>
-                      <div className="muted" style={{ fontSize: 12 }}>抑制水平/垂直微小抖动，适合制图与拉枪</div>
+                      <strong>{pick('直线修正（Angle Snapping）', 'Angle Snapping')}</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {pick(
+                          '抑制水平/垂直微小抖动，适合制图与拉枪',
+                          'Suppresses minor vertical jitter on horizontal flicks',
+                        )}
+                      </div>
                     </div>
                     <input
                       type="checkbox"
@@ -533,6 +808,9 @@ export function MousePanel({
                           motionSync: config.motionSync,
                           angleSnapping: e.target.checked,
                           rippleControl: config.rippleControl,
+                          glassMode: config.glassMode,
+                          powerMode: config.powerMode,
+                          angleTuning: config.angleTuning,
                         })
                       }
                     />
@@ -542,8 +820,13 @@ export function MousePanel({
                 {caps.supportsRippleControl && (
                   <label className="toggle-row">
                     <div>
-                      <strong>波纹控制（Ripple Control）</strong>
-                      <div className="muted" style={{ fontSize: 12 }}>高 DPI 档位下平滑传感器高频微抖</div>
+                      <strong>{pick('波纹控制（Ripple Control）', 'Ripple Control')}</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {pick(
+                          '高 DPI 档位下平滑传感器高频微抖',
+                          'Smooths high-frequency micro-jitter at elevated DPI levels',
+                        )}
+                      </div>
                     </div>
                     <input
                       type="checkbox"
@@ -555,6 +838,39 @@ export function MousePanel({
                           motionSync: config.motionSync,
                           angleSnapping: config.angleSnapping,
                           rippleControl: e.target.checked,
+                          glassMode: config.glassMode,
+                          powerMode: config.powerMode,
+                          angleTuning: config.angleTuning,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+
+                {caps.supportsGlassMode && (
+                  <label className="toggle-row">
+                    <div>
+                      <strong>{pick('玻璃鼠标垫模式（Glass Mode）', 'Glass Mousepad Mode')}</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {pick(
+                          '针对玻璃/硬质高反光鼠标垫优化光学追踪稳定性',
+                          'Optimizes optical tracking on glass and hard reflective surfaces',
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={readOnly || busy}
+                      checked={Boolean(config.glassMode)}
+                      onChange={(e) =>
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: config.motionSync,
+                          angleSnapping: config.angleSnapping,
+                          rippleControl: config.rippleControl,
+                          glassMode: e.target.checked,
+                          powerMode: config.powerMode,
+                          angleTuning: config.angleTuning,
                         })
                       }
                     />
@@ -563,14 +879,16 @@ export function MousePanel({
 
                 {!caps.supportsMotionSync && !caps.supportsAngleSnapping && !caps.supportsRippleControl && (
                   <p className="muted" style={{ fontSize: 13 }}>
-                    当前设备未暴露独立的传感器算法开关。
+                    {pick('当前设备未暴露独立的传感器算法开关。', 'This device does not expose independent sensor toggles.')}
                   </p>
                 )}
               </div>
 
               {caps.supportsSleepTimer && (
                 <div style={{ marginTop: 14 }}>
-                  <div className="muted" style={{ marginBottom: 8 }}>无线休眠时间</div>
+                  <div className="muted" style={{ marginBottom: 8 }}>
+                    {pick('无线休眠时间', 'Wireless Sleep Timer')}
+                  </div>
                   <div className="pill-group">
                     {SLEEP_PRESETS_MIN.map((m) => (
                       <button
@@ -579,7 +897,7 @@ export function MousePanel({
                         disabled={readOnly || busy}
                         onClick={() => onSetSleepMinutes(m)}
                       >
-                        {m === 0 ? '永不' : `${m} 分`}
+                        {m === 0 ? pick('永不', 'Never') : pick(`${m} 分`, `${m}m`)}
                       </button>
                     ))}
                   </div>
@@ -594,9 +912,9 @@ export function MousePanel({
         <div className="grid-2 fade-in">
           <section className="card">
             <div className="row">
-              <h3 style={{ margin: 0 }}>交互式 6 键视图</h3>
+              <h3 style={{ margin: 0 }}>{pick('交互式 6 键视图', 'Interactive 6-Button Map')}</h3>
               <button className="btn ghost" disabled={readOnly || busy} onClick={onResetButtons}>
-                恢复出厂 6 键
+                {pick('恢复出厂 6 键', 'Reset All 6 Buttons')}
               </button>
             </div>
             <MouseVisualizerSvg
@@ -610,15 +928,28 @@ export function MousePanel({
 
           <section className="card">
             <h3 style={{ marginTop: 0 }}>
-              编辑按键：{config.buttons[selectedButton]?.name ?? `按键 ${selectedButton + 1}`}
+              {pick('编辑按键：', 'Edit Button: ')}
+              {localizeMouseButtonName(
+                selectedButton,
+                config.buttons[selectedButton]?.name ?? `Button ${selectedButton + 1}`,
+                locale,
+              )}
             </h3>
             <p className="muted" style={{ marginBottom: 14 }}>
-              当前绑定：<strong>{config.buttons[selectedButton]?.label}</strong>
-              {selectedButton === 0 && '（防锁死保护：至少需保留一颗鼠标左键）'}
+              {pick('当前绑定：', 'Current binding: ')}
+              <strong>{localizeMouseButtonMappingLabel(config.buttons[selectedButton], locale)}</strong>
+              {selectedButton === 0 &&
+                pick(
+                  '（防锁死保护：至少需保留一颗鼠标左键）',
+                  ' (Anti-lockout guard: at least one Left Click must remain)',
+                )}
             </p>
 
-            <div className="preset-grid">
-              {MOUSE_BUTTON_PRESETS.map((preset) => {
+            <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+              {pick('基础鼠标功能', 'Mouse Actions')}
+            </div>
+            <div className="preset-grid" style={{ marginBottom: 14 }}>
+              {MOUSE_BUTTON_PRESET_GROUPS.filter((p) => p.category === 'mouse').map((preset) => {
                 const cur = config.buttons[selectedButton];
                 const isActive =
                   cur && cur.rawType === preset.rawType && cur.rawValue === preset.rawValue;
@@ -629,11 +960,101 @@ export function MousePanel({
                     disabled={readOnly || busy}
                     onClick={() => onSetButtonMapping(selectedButton, preset)}
                   >
-                    {preset.label}
+                    {localizeMousePresetLabel(preset.label, locale)}
                   </button>
                 );
               })}
             </div>
+
+            <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+              {pick('macOS 高频快捷键', 'macOS Productivity Shortcuts')}
+            </div>
+            <div className="preset-grid" style={{ marginBottom: 14 }}>
+              {MOUSE_BUTTON_PRESET_GROUPS.filter((p) => p.category === 'macos').map((preset) => {
+                const cur = config.buttons[selectedButton];
+                const isActive =
+                  cur && cur.rawType === preset.rawType && cur.rawValue === preset.rawValue;
+                return (
+                  <button
+                    key={`${preset.actionKind}-${preset.label}`}
+                    className={`preset-btn ${isActive ? 'active' : ''}`}
+                    disabled={readOnly || busy}
+                    onClick={() => onSetButtonMapping(selectedButton, preset)}
+                  >
+                    {localizeMousePresetLabel(preset.label, locale)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {protocolSource === 'native' && (
+              <div className="shortcut-recorder-box">
+                <div className="row" style={{ marginBottom: 8 }}>
+                  <strong style={{ fontSize: 12 }}>
+                    {pick('🎙 自定义组合键录制（V2 / V3 原生通用）', '🎙 Custom Shortcut Recorder (Native V2 & V3)')}
+                  </strong>
+                  <button
+                    type="button"
+                    className={`mini-chip ${recordingShortcut ? 'active' : ''}`}
+                    disabled={readOnly || busy}
+                    onClick={() => {
+                      setCapturedCombo(null);
+                      setRecordingShortcut((v) => !v);
+                    }}
+                  >
+                    {recordingShortcut ? pick('取消录制', 'Cancel') : pick('点击开始录制', 'Record Shortcut')}
+                  </button>
+                </div>
+                <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
+                  {recordingShortcut
+                    ? pick(
+                        '🔴 正在监听按键… 请直接按下任意单键或组合键（如 ⌘W / ⌘⇧4 / ⌃↑ / Space）',
+                        '🔴 Listening… Press any key or combo (e.g. ⌘W, ⌘⇧4, ⌃↑, Space)',
+                      )
+                    : capturedCombo
+                      ? pick(
+                          `已捕获：${capturedCombo.label}（预览无误后点击下方写入板载内存）`,
+                          `Captured: ${localizeMousePresetLabel(capturedCombo.label, locale)} (click below to write to onboard memory)`,
+                        )
+                      : pick(
+                          '支持任意修饰键（⌘ ⌃ ⌥ ⇧）+ 主键，录制期间会自动拦截浏览器默认动作。',
+                          'Supports any modifiers (⌘ ⌃ ⌥ ⇧) + key. Browser shortcuts are safely intercepted while recording.',
+                        )}
+                </div>
+                {capturedCombo && (
+                  <div className="badge-row">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={readOnly || busy}
+                      onClick={() => {
+                        onSetButtonMapping(
+                          selectedButton,
+                          encodeMouseKeyCombo(
+                            capturedCombo.modMask,
+                            capturedCombo.hidUsage,
+                            capturedCombo.label,
+                          ),
+                        );
+                        setCapturedCombo(null);
+                      }}
+                    >
+                      {pick(
+                        `写入「${capturedCombo.label}」到此按键`,
+                        `Write "${localizeMousePresetLabel(capturedCombo.label, locale)}"`,
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => setCapturedCombo(null)}
+                    >
+                      {pick('清除', 'Clear')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -642,14 +1063,21 @@ export function MousePanel({
         <div className="panel-stack fade-in">
           <div className="grid-2">
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>macOS 原生电量与启动设置</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('macOS 原生电量与启动设置', 'macOS Power & Startup')}
+              </h3>
               {runtimeKind === 'tauri' ? (
                 <>
                   <label className="toggle-row" style={{ marginBottom: 12 }}>
                     <div>
-                      <strong>登录 macOS 时静默启动到菜单栏</strong>
+                      <strong>
+                        {pick('登录 macOS 时静默启动到菜单栏', 'Launch Silently in Menu Bar at Login')}
+                      </strong>
                       <div className="muted" style={{ fontSize: 12 }}>
-                        Rust 后台每 60s 低频查询电量，休眠不唤醒，20% / 10% 各提醒一次
+                        {pick(
+                          'Rust 后台每 60s 低频查询电量，休眠不唤醒，20% / 10% 各提醒一次',
+                          'Polls battery every 60s without waking sleeping mice; alerts once at 20% and 10%',
+                        )}
                       </div>
                     </div>
                     <input
@@ -660,12 +1088,19 @@ export function MousePanel({
                   </label>
                 </>
               ) : (
-                <p className="muted">当前为网页版 WebHID 模式；安装 macOS 原生客户端可开启菜单栏电量常驻与开机自启。</p>
+                <p className="muted">
+                  {pick(
+                    '当前为网页版 WebHID 模式；安装 macOS 原生客户端可开启菜单栏电量常驻与开机自启。',
+                    'Running in WebHID mode. Install the Apple-notarized macOS desktop app for menu-bar battery tracking and login autostart.',
+                  )}
+                </p>
               )}
 
               {btBatteries.length > 0 && (
                 <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                  <div className="muted" style={{ marginBottom: 6 }}>macOS 蓝牙标准电量（只读）：</div>
+                  <div className="muted" style={{ marginBottom: 6 }}>
+                    {pick('macOS 蓝牙标准电量（只读）：', 'macOS Bluetooth Batteries (Read-Only):')}
+                  </div>
                   {btBatteries.map((b) => (
                     <div className="row" key={`${b.name}-${b.address ?? ''}`}>
                       <span>{b.name}</span>
@@ -677,14 +1112,19 @@ export function MousePanel({
             </section>
 
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>鼠标板载配置 JSON 备份与恢复</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('鼠标板载配置 JSON 备份与恢复', 'JSON Config Backup & Restore')}
+              </h3>
               <p className="muted">
-                导出当前 DPI、回报率、传感器开关与休眠配置快照，导入时自动校验参数合法性。
+                {pick(
+                  '导出当前 DPI、回报率、传感器开关与休眠配置快照，导入时自动校验参数合法性。',
+                  'Export a snapshot of DPI stages, polling rate, sensor settings, and sleep timer; imports validate bounds automatically.',
+                )}
               </p>
               {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
               <div className="badge-row" style={{ marginTop: 12 }}>
                 <button className="btn" onClick={onExportBackup}>
-                  导出配置 JSON
+                  {pick('导出配置 JSON', 'Export JSON')}
                 </button>
                 <label
                   className="btn primary"
@@ -693,7 +1133,7 @@ export function MousePanel({
                     pointerEvents: readOnly || busy ? 'none' : 'auto',
                   }}
                 >
-                  导入并恢复 JSON
+                  {pick('导入并恢复 JSON', 'Import & Restore JSON')}
                   <input
                     type="file"
                     accept="application/json,.json"
@@ -702,7 +1142,7 @@ export function MousePanel({
                   />
                 </label>
                 <button className="btn ghost" onClick={onOpenDeviceReport}>
-                  上报设备诊断
+                  {pick('上报设备诊断', 'Report Device')}
                 </button>
               </div>
             </section>
@@ -710,11 +1150,13 @@ export function MousePanel({
 
           {config.extraTelemetry && Object.keys(config.extraTelemetry).length > 0 && (
             <section className="card">
-              <h3 style={{ marginTop: 0 }}>通用协议扩展参数（只读诊断）</h3>
+              <h3 style={{ marginTop: 0 }}>
+                {pick('通用协议扩展参数（只读诊断）', 'Extended Protocol Telemetry (Read-Only)')}
+              </h3>
               <div className="telemetry-grid">
                 {Object.entries(config.extraTelemetry).map(([k, v]) => (
                   <div className="telemetry-item" key={k}>
-                    <span className="muted">{k}</span>
+                    <span className="muted">{localizeTelemetryKey(k, locale)}</span>
                     <strong>{v}</strong>
                   </div>
                 ))}
@@ -726,7 +1168,10 @@ export function MousePanel({
 
       <FloatingSaveBar
         visible={hasDpiDraft}
-        summary="多档位 DPI 数值已修改，尚未写入鼠标板载内存"
+        summary={pick(
+          '多档位 DPI 数值已修改，尚未写入鼠标板载内存',
+          'DPI stages modified — not yet written to onboard memory',
+        )}
         busy={busy}
         readOnly={readOnly}
         onApply={commitDpi}

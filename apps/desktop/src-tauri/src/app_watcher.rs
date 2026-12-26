@@ -41,6 +41,9 @@ pub struct FrontmostAppEvent {
     pub bundle_id: String,
     pub name: String,
     pub matched_scene_id: Option<String>,
+    pub mouse_dpi_stage: Option<u8>,
+    pub keyboard_profile_index: Option<u8>,
+    pub accel_override: Option<bool>,
     pub applied_in_backend: bool,
 }
 
@@ -250,6 +253,7 @@ pub fn spawn_app_watcher(app: AppHandle) {
                 }
             };
 
+            let accel_override_val = resolved_accel_override.flatten();
             if let Some(accel_override) = resolved_accel_override {
                 pointer_ergo::apply_app_accel_override(&app, accel_override);
             }
@@ -274,7 +278,10 @@ pub fn spawn_app_watcher(app: AppHandle) {
                 FrontmostAppEvent {
                     bundle_id: current.bundle_id,
                     name: current.name,
-                    matched_scene_id: target_to_apply.map(|t| t.scene_id),
+                    matched_scene_id: target_to_apply.as_ref().map(|t| t.scene_id.clone()),
+                    mouse_dpi_stage: target_to_apply.as_ref().map(|t| t.mouse_dpi_stage),
+                    keyboard_profile_index: target_to_apply.as_ref().map(|t| t.keyboard_profile_index),
+                    accel_override: accel_override_val,
                     applied_in_backend,
                 },
             );

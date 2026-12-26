@@ -5,6 +5,8 @@ import {
   type VerificationTier,
 } from '@pulsehid/hid-core';
 import type { BridgedKeyboardState } from '@pulsehid/protocols';
+import { useI18n } from '../../i18n/index.js';
+import { localizeTelemetryKey } from '../../i18n/catalog-l10n.js';
 import { VerificationBadge } from '../common/VerificationBadge.js';
 
 export interface BridgedKeyboardPanelProps {
@@ -34,6 +36,7 @@ export function BridgedKeyboardPanel({
   onSetLightingEffect,
   onOpenDeviceReport,
 }: BridgedKeyboardPanelProps) {
+  const { locale, pick } = useI18n();
   const [draftBrightness, setDraftBrightness] = useState<number | null>(null);
   const hallEntries = Object.entries(state.hallEffectSummary);
 
@@ -49,24 +52,31 @@ export function BridgedKeyboardPanel({
           <p className="muted" style={{ margin: '3px 0 0', fontSize: 12 }}>
             {formatHex(handle.info.vendorId)}:{formatHex(handle.info.productId)} ·{' '}
             {state.connectionDetail || state.connectionType}
-            {state.firmwareVersion ? ` · 固件 ${state.firmwareVersion}` : ''}
-            {state.battery ? ` · 电量 ${state.battery.percent}%` : ''}
+            {state.firmwareVersion ? ` · ${pick('固件', 'FW')} ${state.firmwareVersion}` : ''}
+            {state.battery ? ` · ${pick('电量', 'Battery')} ${state.battery.percent}%` : ''}
           </p>
         </div>
 
         <div className="badge-row">
           <button className="btn ghost" onClick={onOpenDeviceReport}>
-            上报实测反馈
+            {pick('上报实测反馈', 'Report Feedback')}
           </button>
           <button className="btn ghost" disabled={busy} onClick={onRefresh}>
-            ↻ 刷新
+            {pick('↻ 刷新', '↻ Refresh')}
           </button>
         </div>
       </div>
 
       {readOnly && (
         <div className="notice">
-          🔒 当前多品牌桥接键盘处于<strong>安全只读保护模式</strong>。你可以自由查看设备参数；如需写入更改，请在左下角点击解锁（解锁前会弹窗确认）。
+          {pick(
+            <>
+              🔒 当前多品牌桥接键盘处于<strong>安全只读保护模式</strong>。你可以自由查看设备参数；如需写入更改，请在左下角点击解锁（解锁前会弹窗确认）。
+            </>,
+            <>
+              🔒 This multi-brand bridged keyboard is in <strong>Safe Read-Only Mode</strong>. You can inspect all settings freely; unlock writes in the bottom-left sidebar when ready.
+            </>,
+          )}
         </div>
       )}
 
@@ -74,12 +84,17 @@ export function BridgedKeyboardPanel({
 
       <div className="grid-2">
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>板载配置与回报率</h3>
+          <h3 style={{ marginTop: 0 }}>
+            {pick('板载配置与回报率', 'Onboard Profiles & Polling Rate')}
+          </h3>
 
           {state.profileCount && state.profileCount > 0 ? (
             <div style={{ marginBottom: 16 }}>
               <div className="muted" style={{ marginBottom: 8 }}>
-                板载 Profile（共 {state.profileCount} 槽）
+                {pick(
+                  `板载 Profile（共 ${state.profileCount} 槽）`,
+                  `Onboard Profiles (${state.profileCount} slots)`,
+                )}
               </div>
               <div className="pill-group">
                 {Array.from({ length: state.profileCount }, (_, slot) => (
@@ -96,14 +111,14 @@ export function BridgedKeyboardPanel({
             </div>
           ) : (
             <p className="muted" style={{ fontSize: 13 }}>
-              该键盘未暴露可读写的板载 Profile 列表。
+              {pick('该键盘未暴露可读写的板载 Profile 列表。', 'This keyboard does not expose writable onboard profiles.')}
             </p>
           )}
 
           {state.supportedPollingRates.length > 0 && (
             <div>
               <div className="muted" style={{ marginBottom: 8 }}>
-                USB / 无线回报率
+                {pick('USB / 无线回报率', 'USB / Wireless Polling Rate')}
               </div>
               <div className="pill-group">
                 {state.supportedPollingRates.map((hz) => (
@@ -122,12 +137,12 @@ export function BridgedKeyboardPanel({
         </section>
 
         <section className="card">
-          <h3 style={{ marginTop: 0 }}>背光亮度与灯效</h3>
+          <h3 style={{ marginTop: 0 }}>{pick('背光亮度与灯效', 'Backlight & Effects')}</h3>
 
           {state.brightness ? (
             <div style={{ marginBottom: 16 }}>
               <div className="row">
-                <span className="muted">背光亮度</span>
+                <span className="muted">{pick('背光亮度', 'Backlight Brightness')}</span>
                 <strong>{draftBrightness ?? state.brightness.value}</strong>
               </div>
               <input
@@ -149,14 +164,14 @@ export function BridgedKeyboardPanel({
             </div>
           ) : (
             <p className="muted" style={{ fontSize: 13 }}>
-              该协议暂未暴露亮度调节通道。
+              {pick('该协议暂未暴露亮度调节通道。', 'This protocol does not expose brightness control.')}
             </p>
           )}
 
           {state.lightingEffects.length > 0 && (
             <div>
               <div className="muted" style={{ marginBottom: 8 }}>
-                内置灯光模式
+                {pick('内置灯光模式', 'Built-in Lighting Effect')}
               </div>
               <select
                 className="btn"
@@ -177,27 +192,29 @@ export function BridgedKeyboardPanel({
       </div>
 
       <section className="card">
-        <h3 style={{ marginTop: 0 }}>硬件身份与磁轴 / 协议诊断摘要</h3>
+        <h3 style={{ marginTop: 0 }}>
+          {pick('硬件身份与磁轴 / 协议诊断摘要', 'Hardware Identity & Protocol Telemetry')}
+        </h3>
         <div className="telemetry-grid">
           <div className="telemetry-item">
-            <span className="muted">协议引擎</span>
+            <span className="muted">{pick('协议引擎', 'Protocol Engine')}</span>
             <strong>@openmouse/keyboard-protocol</strong>
           </div>
           {state.layout && (
             <div className="telemetry-item">
-              <span className="muted">配列</span>
+              <span className="muted">{pick('配列', 'Layout')}</span>
               <strong>{state.layout}</strong>
             </div>
           )}
           {state.firmware.length > 0 && (
             <div className="telemetry-item">
-              <span className="muted">固件与版本</span>
+              <span className="muted">{pick('固件与版本', 'Firmware')}</span>
               <strong>{state.firmware.join(' · ')}</strong>
             </div>
           )}
           {hallEntries.map(([k, v]) => (
             <div className="telemetry-item" key={k}>
-              <span className="muted">{k}</span>
+              <span className="muted">{localizeTelemetryKey(k, locale)}</span>
               <strong>{v}</strong>
             </div>
           ))}

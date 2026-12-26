@@ -62,6 +62,10 @@ export interface MouseCapabilities {
   supportsMotionSync: boolean;
   supportsRippleControl: boolean;
   supportsAngleSnapping: boolean;
+  supportsGlassMode?: boolean;
+  powerModes?: string[];
+  supportsAngleTuning?: boolean;
+  maxProfiles?: number;
   supportsSleepTimer: boolean;
   supportsBatteryRead: boolean;
   buttonCount: number;
@@ -69,6 +73,7 @@ export interface MouseCapabilities {
 
 export interface MouseConfigState {
   profileIndex: number;
+  profileCount?: number;
   activeDpiStage: number;
   wiredDpiStage: number;
   wirelessDpiStage: number;
@@ -82,6 +87,9 @@ export interface MouseConfigState {
   motionSync: boolean;
   rippleControl: boolean;
   angleSnapping: boolean;
+  glassMode?: boolean;
+  powerMode?: string;
+  angleTuning?: number;
   sleepMinutes: number;
   buttons: MouseButtonMapping[];
   /** Raw mouse-owned reserved byte (offset 4 in 0x12 0x67) preserved across writes. */
@@ -111,6 +119,9 @@ export interface MouseConfigBackupV1 {
     motionSync: boolean;
     rippleControl: boolean;
     angleSnapping: boolean;
+    glassMode?: boolean;
+    powerMode?: string;
+    angleTuning?: number;
     sleepMinutes: number;
   };
 }

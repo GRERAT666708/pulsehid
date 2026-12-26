@@ -1711,3 +1711,23 @@ input[type="checkbox"] {
   background: var(--panel-elevated);
   border: 1px solid var(--border);
 }
+
+.device-switcher-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.shortcut-recorder-box {
+  margin-top: 4px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--panel-elevated);
+  border: 1px dashed var(--border-strong);
+}

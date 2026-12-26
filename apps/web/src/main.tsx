@@ -1,6 +1,6 @@
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from '@pulsehid/web-ui';
+import { App, I18nProvider } from '@pulsehid/web-ui';
 
 interface ErrorBoundaryState {
   error: Error | null;
@@ -19,6 +19,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
 
   render() {
     if (this.state.error) {
+      const isZh = (navigator.language || '').toLowerCase().startsWith('zh');
       return (
         <div
           style={{
@@ -29,7 +30,9 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
             color: '#f5f5f7',
           }}
         >
-          <h2 style={{ marginTop: 0 }}>PulseHID 界面渲染异常</h2>
+          <h2 style={{ marginTop: 0 }}>
+            {isZh ? 'PulseHID 界面渲染异常' : 'PulseHID Rendering Error'}
+          </h2>
           <pre
             style={{
               padding: 14,
@@ -54,7 +57,7 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
               cursor: 'pointer',
             }}
           >
-            重新加载界面
+            {isZh ? '重新加载界面' : 'Reload App'}
           </button>
         </div>
       );
@@ -66,7 +69,9 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <RootErrorBoundary>
-      <App />
+      <I18nProvider>
+        <App />
+      </I18nProvider>
     </RootErrorBoundary>
   </StrictMode>,
 );

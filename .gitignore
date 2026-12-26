@@ -11,3 +11,5 @@ apps/desktop/src-tauri/gen/
 *.p12
 *.p8
 *.cer
+docs/promo/
+video_studio/

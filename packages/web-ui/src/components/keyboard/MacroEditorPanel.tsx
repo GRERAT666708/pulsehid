@@ -7,6 +7,7 @@ import type {
   OnboardMacroStep,
 } from '@pulsehid/hid-core';
 import { encodeMacroRegion, HID_USAGE_LABELS } from '@pulsehid/protocols';
+import { useI18n } from '../../i18n/index.js';
 
 export interface MacroEditorPanelProps {
   state: HallEffectConfigState;
@@ -37,20 +38,6 @@ const DOM_CODE_TO_HID_USAGE: Record<string, number> = {
   ControlRight: 0xe4, ShiftRight: 0xe5, AltRight: 0xe6, MetaRight: 0xe7,
 };
 
-const MOUSE_BTN_LABELS: Record<number, string> = {
-  1: '鼠标左键',
-  2: '鼠标右键',
-  4: '鼠标中键',
-  8: '鼠标后退',
-  16: '鼠标前进',
-};
-
-const MACRO_MODE_LABELS: Record<OnboardMacroMode, string> = {
-  1: '播放一次 (Once)',
-  0: '按住持续循环 (While Held)',
-  255: '按一次循环、再按停止 (Toggle)',
-};
-
 export function MacroEditorPanel({
   state,
   primarySelected,
@@ -60,6 +47,7 @@ export function MacroEditorPanel({
   onSaveMacros,
   onBindMacroToKey,
 }: MacroEditorPanelProps) {
+  const { pick } = useI18n();
   const [draftMacros, setDraftMacros] = useState<OnboardMacroSlot[]>(() => state.macros);
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [recording, setRecording] = useState(false);
@@ -67,6 +55,20 @@ export function MacroEditorPanel({
   const [fixedDelayMs, setFixedDelayMs] = useState(20);
   const [dirty, setDirty] = useState(false);
   const lastKeyTimeRef = useRef<number>(0);
+
+  const mouseBtnLabels: Record<number, string> = {
+    1: pick('鼠标左键', 'Mouse Left'),
+    2: pick('鼠标右键', 'Mouse Right'),
+    4: pick('鼠标中键', 'Mouse Middle'),
+    8: pick('鼠标后退', 'Mouse Back'),
+    16: pick('鼠标前进', 'Mouse Forward'),
+  };
+
+  const macroModeLabels: Record<OnboardMacroMode, string> = {
+    1: pick('播放一次 (Once)', 'Play Once'),
+    0: pick('按住持续循环 (While Held)', 'Repeat While Held'),
+    255: pick('按一次循环、再按停止 (Toggle)', 'Toggle Repeat'),
+  };
 
   useEffect(() => {
     setDraftMacros(state.macros);
@@ -164,19 +166,33 @@ export function MacroEditorPanel({
   return (
     <div className="panel-stack fade-in">
       <div className="notice" style={{ fontSize: 12 }}>
-        🎬 <strong>16 槽位全 Profile 共享板载宏（<code>0x0C / 0x0D</code>）</strong>：写入后由键盘主控直接执行。共享存储已用{' '}
-        <strong>
-          {memoryStats.used} / {state.macroMemoryBytes} B ({usagePct}%)
-        </strong>
+        {pick(
+          <>
+            🎬 <strong>16 槽位全 Profile 共享板载宏（<code>0x0C / 0x0D</code>）</strong>：写入后由键盘主控直接执行。共享存储已用{' '}
+            <strong>
+              {memoryStats.used} / {state.macroMemoryBytes} B ({usagePct}%)
+            </strong>
+          </>,
+          <>
+            🎬 <strong>16-Slot Onboard Hardware Macros (<code>0x0C / 0x0D</code>)</strong>: Shared across all profiles and executed directly by the MCU. Storage used:{' '}
+            <strong>
+              {memoryStats.used} / {state.macroMemoryBytes} B ({usagePct}%)
+            </strong>
+          </>,
+        )}
         {memoryStats.overflow && (
-          <span style={{ color: 'var(--red)', marginLeft: 8 }}>超出板载宏上限，请删除部分步骤！</span>
+          <span style={{ color: 'var(--red)', marginLeft: 8 }}>
+            {pick('超出板载宏上限，请删除部分步骤！', 'Exceeds onboard macro capacity—remove steps first!')}
+          </span>
         )}
       </div>
 
       <div className="macro-layout">
         {/* Left: 16 slots list */}
         <section className="card">
-          <h3 style={{ marginTop: 0, marginBottom: 10 }}>宏槽位 (1–16)</h3>
+          <h3 style={{ marginTop: 0, marginBottom: 10 }}>
+            {pick('宏槽位 (1–16)', 'Macro Slots (1–16)')}
+          </h3>
           <div className="macro-slot-list">
             {draftMacros.map((slot) => (
               <button
@@ -188,9 +204,11 @@ export function MacroEditorPanel({
                   setSelectedIndex(slot.index);
                 }}
               >
-                <span>宏 #{slot.index + 1}</span>
+                <span>{pick(`宏 #${slot.index + 1}`, `Macro #${slot.index + 1}`)}</span>
                 <span className="muted" style={{ fontSize: 11 }}>
-                  {slot.steps.length > 0 ? `${slot.steps.length} 步` : '空'}
+                  {slot.steps.length > 0
+                    ? pick(`${slot.steps.length} 步`, `${slot.steps.length} steps`)
+                    : pick('空', 'Empty')}
                 </span>
               </button>
             ))}
@@ -200,14 +218,18 @@ export function MacroEditorPanel({
         {/* Right: Active macro step editor */}
         <section className="card">
           <div className="row" style={{ marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>编辑宏 #{selectedIndex + 1}</h3>
+            <h3 style={{ margin: 0 }}>
+              {pick(`编辑宏 #${selectedIndex + 1}`, `Edit Macro #${selectedIndex + 1}`)}
+            </h3>
             <div className="badge-row">
               <button
                 type="button"
                 className={`btn ${recording ? 'danger' : 'primary'}`}
                 onClick={() => setRecording((r) => !r)}
               >
-                {recording ? '⏹ 停止录制' : '● 开始实时按键录制'}
+                {recording
+                  ? pick('⏹ 停止录制', '⏹ Stop Recording')
+                  : pick('● 开始实时按键录制', '● Record Keystrokes')}
               </button>
               <button
                 type="button"
@@ -215,7 +237,7 @@ export function MacroEditorPanel({
                 disabled={currentSlot.steps.length === 0}
                 onClick={() => updateCurrentSlot((s) => ({ ...s, steps: [] }))}
               >
-                清空步骤
+                {pick('清空步骤', 'Clear Steps')}
               </button>
             </div>
           </div>
@@ -234,7 +256,7 @@ export function MacroEditorPanel({
             >
               {([1, 0, 255] as const).map((m) => (
                 <option key={m} value={m}>
-                  {MACRO_MODE_LABELS[m]}
+                  {macroModeLabels[m]}
                 </option>
               ))}
             </select>
@@ -244,7 +266,7 @@ export function MacroEditorPanel({
                 checked={useFixedDelay}
                 onChange={(e) => setUseFixedDelay(e.target.checked)}
               />
-              固定延时
+              {pick('固定延时', 'Fixed Delay')}
               <input
                 type="number"
                 className="mini-input"
@@ -261,30 +283,36 @@ export function MacroEditorPanel({
 
           <div className="quick-chips" style={{ marginBottom: 10 }}>
             <button type="button" className="mini-chip" onClick={() => addKeyTapPair(0x04)}>
-              + 插入按键 A
+              {pick('+ 插入按键 A', '+ Insert A')}
             </button>
             <button type="button" className="mini-chip" onClick={() => addKeyTapPair(0x2c)}>
-              + 插入 Space
+              {pick('+ 插入 Space', '+ Insert Space')}
             </button>
             <button type="button" className="mini-chip" onClick={() => addKeyTapPair(0x28)}>
-              + 插入 Enter
+              {pick('+ 插入 Enter', '+ Insert Enter')}
             </button>
             {supportsMouseMacro && (
               <button type="button" className="mini-chip" onClick={addMouseClickPair}>
-                + 插入鼠标左键
+                {pick('+ 插入鼠标左键', '+ Insert Left Click')}
               </button>
             )}
           </div>
 
           {recording && (
             <div className="notice" style={{ marginBottom: 10, fontSize: 12 }}>
-              🔴 正在录制按键… 请直接敲击键盘，完成后点击「停止录制」。
+              {pick(
+                '🔴 正在录制按键… 请直接敲击键盘，完成后点击「停止录制」。',
+                '🔴 Recording keystrokes… Type on your keyboard and click "Stop Recording" when finished.',
+              )}
             </div>
           )}
 
           {currentSlot.steps.length === 0 ? (
             <p className="muted" style={{ fontSize: 13 }}>
-              此槽位暂无步骤。点击上方「开始实时按键录制」或手动插入步骤。
+              {pick(
+                '此槽位暂无步骤。点击上方「开始实时按键录制」或手动插入步骤。',
+                'No steps in this slot yet. Click "Record Keystrokes" above or insert steps manually.',
+              )}
             </p>
           ) : (
             <div className="macro-steps-list">
@@ -293,16 +321,16 @@ export function MacroEditorPanel({
                   <span className="muted" style={{ width: 24, fontSize: 11 }}>
                     #{idx + 1}
                   </span>
-                  <span className={`badge ${step.down ? 'ok' : ''}`} style={{ minWidth: 46, justifyContent: 'center' }}>
-                    {step.down ? '↓ 按下' : '↑ 松开'}
+                  <span className={`badge ${step.down ? 'ok' : ''}`} style={{ minWidth: 52, justifyContent: 'center' }}>
+                    {step.down ? pick('↓ 按下', '↓ Down') : pick('↑ 松开', '↑ Up')}
                   </span>
                   <strong style={{ flex: 1, fontSize: 12 }}>
                     {step.kind === 'mouse'
-                      ? MOUSE_BTN_LABELS[step.code] ?? `Mouse(${step.code})`
+                      ? mouseBtnLabels[step.code] ?? `Mouse(${step.code})`
                       : HID_USAGE_LABELS.get(step.code) ?? `0x${step.code.toString(16).toUpperCase()}`}
                   </strong>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
-                    <span className="muted">延时</span>
+                    <span className="muted">{pick('延时', 'Delay')}</span>
                     <input
                       type="number"
                       className="mini-input"
@@ -344,7 +372,7 @@ export function MacroEditorPanel({
               disabled={readOnly || busy || memoryStats.overflow || !dirty}
               onClick={() => onSaveMacros(draftMacros)}
             >
-              写入键盘板载宏区 ({memoryStats.used}B)
+              {pick(`写入键盘板载宏区 (${memoryStats.used}B)`, `Write Onboard Macros (${memoryStats.used}B)`)}
             </button>
             {primarySelected && (
               <button
@@ -355,7 +383,10 @@ export function MacroEditorPanel({
                   onBindMacroToKey(primarySelected.matrixIndex, selectedIndex, currentSlot.mode)
                 }
               >
-                绑定宏 #{selectedIndex + 1} 到 [{primarySelected.label}]
+                {pick(
+                  `绑定宏 #${selectedIndex + 1} 到 [${primarySelected.label}]`,
+                  `Bind Macro #${selectedIndex + 1} to [${primarySelected.label}]`,
+                )}
               </button>
             )}
           </div>

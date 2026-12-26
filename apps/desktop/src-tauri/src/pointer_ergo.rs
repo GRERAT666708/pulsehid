@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PointerErgoConfig {
@@ -561,6 +561,56 @@ pub fn apply_app_accel_override(app: &AppHandle, override_disable: Option<bool>)
     }
     rt.app_override_disable = override_disable;
     let _ = apply_accel_from_runtime(&mut rt);
+}
+
+/// Called from `tray.rs` to toggle 1:1 linear pointer acceleration directly from the menu bar.
+pub fn toggle_pointer_accel_from_tray(app: &AppHandle) -> Result<PointerErgoStatus, String> {
+    let state = app.state::<PointerErgoState>();
+    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    rt.config.disable_pointer_accel = !rt.config.disable_pointer_accel;
+    apply_accel_from_runtime(&mut rt)?;
+    let status = build_status(&rt, &state.scroll_shared);
+    let _ = app.emit("pointer-ergo-changed", &status);
+    Ok(status)
+}
+
+/// Called from `tray.rs` to toggle discrete mouse wheel reversal from the menu bar.
+/// If Accessibility permission has not been granted yet, opens System Settings gracefully.
+pub fn toggle_mouse_wheel_from_tray(app: &AppHandle) -> Result<PointerErgoStatus, String> {
+    let state = app.state::<PointerErgoState>();
+    let mut rt = state.runtime.lock().map_err(|e| e.to_string())?;
+    let next_reverse = !rt.config.reverse_mouse_wheel;
+    if next_reverse && !macos_native::is_accessibility_trusted() {
+        let _ = macos_native::request_accessibility_permission();
+        let status = build_status(&rt, &state.scroll_shared);
+        let _ = app.emit("pointer-ergo-changed", &status);
+        return Err("尚未授予 macOS 辅助功能权限，已打开系统设置".to_string());
+    }
+    rt.config.reverse_mouse_wheel = next_reverse;
+    state
+        .scroll_shared
+        .reverse_vertical
+        .store(next_reverse, Ordering::SeqCst);
+    let wants_tap = rt.config.reverse_mouse_wheel
+        || rt.config.reverse_horizontal_wheel
+        || rt.config.wheel_lines_multiplier > 1;
+    if wants_tap {
+        macos_native::set_scroll_tap_enabled(&state.scroll_shared, true);
+        if !rt.tap_thread_started || !state.scroll_shared.running.load(Ordering::SeqCst) {
+            if let Err(err) = macos_native::spawn_scroll_tap_thread(Arc::clone(&state.scroll_shared)) {
+                rt.config.reverse_mouse_wheel = false;
+                state.scroll_shared.reverse_vertical.store(false, Ordering::SeqCst);
+                macos_native::set_scroll_tap_enabled(&state.scroll_shared, false);
+                return Err(err);
+            }
+            rt.tap_thread_started = true;
+        }
+    } else {
+        macos_native::set_scroll_tap_enabled(&state.scroll_shared, false);
+    }
+    let status = build_status(&rt, &state.scroll_shared);
+    let _ = app.emit("pointer-ergo-changed", &status);
+    Ok(status)
 }
 
 #[tauri::command]

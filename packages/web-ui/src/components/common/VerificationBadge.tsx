@@ -1,4 +1,6 @@
 import type { VerificationTier } from '@pulsehid/hid-core';
+import { useI18n } from '../../i18n/index.js';
+import { localizeVerificationNote } from '../../i18n/catalog-l10n.js';
 
 export interface VerificationBadgeProps {
   tier?: VerificationTier;
@@ -7,34 +9,36 @@ export interface VerificationBadgeProps {
 
 const TIER_META: Record<
   VerificationTier,
-  { icon: string; label: string; className: string; defaultNote: string }
+  { icon: string; zh: string; en: string; className: string }
 > = {
   verified: {
     icon: '●',
-    label: '真机实测认证',
+    zh: '真机实测认证',
+    en: 'Verified Hardware',
     className: 'tier-verified',
-    defaultNote: '已在 macOS 实体真机完成读写与回归测试',
   },
   family: {
     icon: '●',
-    label: '社区协议兼容',
+    zh: '社区协议兼容',
+    en: 'Protocol Family',
     className: 'tier-family',
-    defaultNote: '来自社区已验证协议族，默认开启只读保护，解锁前自动备份快照',
   },
   experimental: {
     icon: '●',
-    label: '实验性支持',
+    zh: '实验性支持',
+    en: 'Experimental',
     className: 'tier-experimental',
-    defaultNote: '基于通用多品牌协议识别，未经作者本机真机实测，建议先备份快照',
   },
 };
 
 export function VerificationBadge({ tier = 'experimental', note }: VerificationBadgeProps) {
+  const { locale, pick } = useI18n();
   const meta = TIER_META[tier];
+  const tooltip = localizeVerificationNote(tier, note, locale);
   return (
-    <span className={`tier-badge ${meta.className}`} title={note ?? meta.defaultNote}>
+    <span className={`tier-badge ${meta.className}`} title={tooltip}>
       <span className="tier-dot">{meta.icon}</span>
-      {meta.label}
+      {pick(meta.zh, meta.en)}
     </span>
   );
 }

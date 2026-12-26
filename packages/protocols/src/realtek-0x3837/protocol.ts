@@ -30,6 +30,10 @@ import {
   REPORT_ID_SHORT,
   SHORT_PAYLOAD_LENGTH,
 } from './codec.js';
+import {
+  decodeMouseKeyComboRawValue,
+  MOUSE_BUTTON_PRESET_GROUPS,
+} from '../mouse-key-combo.js';
 
 // Verified read commands
 export const CMD_READ_STATUS = 0x03;
@@ -79,10 +83,14 @@ export function decodeMouseButtons(configBytes: Uint8Array): MouseButtonMapping[
       ((configBytes[off + 2] ?? 0) << 8) |
       ((configBytes[off + 3] ?? 0) << 16);
 
-    const matched = MOUSE_BUTTON_PRESETS.find(
-      (p) => p.rawType === rawType && p.rawValue === rawValue,
-    );
+    const matched =
+      MOUSE_BUTTON_PRESETS.find((p) => p.rawType === rawType && p.rawValue === rawValue) ??
+      MOUSE_BUTTON_PRESET_GROUPS.find((p) => p.rawType === rawType && p.rawValue === rawValue);
     const defaultLabel = MOUSE_BUTTON_NAMES[i] ?? `按键 ${i + 1}`;
+    let fallbackLabel = `自定义 (T${rawType}:0x${rawValue.toString(16).toUpperCase()})`;
+    if (rawType === 0x05 && rawValue !== 0) {
+      fallbackLabel = `快捷键 (${decodeMouseKeyComboRawValue(rawValue).label})`;
+    }
     buttons.push({
       index: i,
       name: defaultLabel,
@@ -92,7 +100,7 @@ export function decodeMouseButtons(configBytes: Uint8Array): MouseButtonMapping[
       label:
         rawType === 0 && rawValue === 0
           ? `${defaultLabel}（默认）`
-          : matched?.label ?? `自定义 (T${rawType}:0x${rawValue.toString(16).toUpperCase()})`,
+          : matched?.label ?? fallbackLabel,
     });
   }
   return buttons;
