@@ -35,6 +35,8 @@ export const REALTEK_0X3837_DEVICES: readonly DeviceProfileDefinition[] = [
     usagePage: REALTEK_0X3837_CONFIG_USAGE_PAGE,
     usage: REALTEK_0X3837_CONFIG_USAGE,
     connectionMode: 'dongle-2.4g',
+    verificationTier: 'verified',
+    verificationNote: '已在 macOS 物理真机实测通过（固件 5.42.2.4）',
     capabilities: A7_V2_PRO_CAPABILITIES,
     notes:
       'Empirically verified on macOS IOKit (VID 0x3837, PID 0x100A, innerPID 0x4018, fw 5.42.2.4, UsagePage 0xFF01 / Usage 0x0001).',
@@ -49,6 +51,8 @@ export const REALTEK_0X3837_DEVICES: readonly DeviceProfileDefinition[] = [
     usagePage: REALTEK_0X3837_CONFIG_USAGE_PAGE,
     usage: REALTEK_0X3837_CONFIG_USAGE,
     connectionMode: 'wired',
+    verificationTier: 'family',
+    verificationNote: '同族 RealTek 0x3837 有线模式（来自 innerPID 0x4018，待有线真机回归）',
     capabilities: A7_V2_PRO_CAPABILITIES,
     notes:
       'Wired USB mode PID reported by innerPID=0x4018 in 0x11/0x06 status response; will be verified on wired plug-in.',

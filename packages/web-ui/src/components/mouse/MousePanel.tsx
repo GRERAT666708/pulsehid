@@ -1,15 +1,23 @@
 import { useState, type ChangeEvent } from 'react';
 import {
   formatHex,
+  type DeviceProfileDefinition,
   type DpiStage,
   type HidDeviceHandle,
   type MouseButtonMapping,
+  type MouseCapabilities,
   type MouseConfigBackupV1,
   type MouseConfigState,
+  type VerificationTier,
 } from '@pulsehid/hid-core';
-import { MOUSE_BUTTON_PRESETS, POLLING_RATE_LIST_8K } from '@pulsehid/protocols';
+import {
+  MOUSE_BUTTON_PRESETS,
+  POLLING_RATE_LIST_8K,
+  SUPPORTED_BRAND_CATALOG,
+} from '@pulsehid/protocols';
 import type { BluetoothBatteryInfo, TelemetrySnapshotDto } from '../../transports/tauri.js';
 import { FloatingSaveBar } from '../common/FloatingSaveBar.js';
+import { VerificationBadge } from '../common/VerificationBadge.js';
 import { MouseVisualizerSvg } from './MouseVisualizerSvg.js';
 
 export interface MousePanelProps {
@@ -17,12 +25,16 @@ export interface MousePanelProps {
   readOnly: boolean;
   busy: boolean;
   handle: HidDeviceHandle | null;
+  profile: DeviceProfileDefinition | null;
+  protocolSource: 'native' | 'openmouse-bridge';
+  verificationTier: VerificationTier;
   config: MouseConfigState | null;
   telemetry: TelemetrySnapshotDto | null;
   btBatteries: BluetoothBatteryInfo[];
   autostart: boolean;
   onConnectMouse: () => void;
   onLoadVirtualMouse: () => void;
+  onOpenDeviceReport: () => void;
   onToggleAutostart: (enabled: boolean) => void;
   onRefresh: () => void;
   onSwitchActiveDpiStage: (stageIndex: number) => void;
@@ -55,12 +67,16 @@ export function MousePanel({
   readOnly,
   busy,
   handle,
+  profile,
+  protocolSource,
+  verificationTier,
   config,
   telemetry,
   btBatteries,
   autostart,
   onConnectMouse,
   onLoadVirtualMouse,
+  onOpenDeviceReport,
   onToggleAutostart,
   onRefresh,
   onSwitchActiveDpiStage,
@@ -83,34 +99,76 @@ export function MousePanel({
   const [importError, setImportError] = useState<string | null>(null);
 
   if (!config || !handle) {
+    const mouseBrands = SUPPORTED_BRAND_CATALOG.find((g) => g.category === 'mouse');
     return (
       <section className="card empty-hero">
         <div className="empty-icon">🖱️</div>
-        <h2>尚未检测到 MCHOSE 鼠标</h2>
-        <p className="muted" style={{ maxWidth: 460, textAlign: 'center' }}>
-          插入 2.4G 接收器或 USB-C 有线后将自动直连；如在浏览器中使用 WebHID，请点击下方按钮授权设备。
+        <h2>尚未检测到兼容电竞鼠标</h2>
+        <p className="muted" style={{ maxWidth: 520, textAlign: 'center' }}>
+          插入 2.4G 接收器或 USB-C 有线后将自动直连，已覆盖迈从原生真机驱动与{' '}
+          <strong>@openmouse/protocol 100+ 主流电竞鼠标</strong>。如未被识别，可一键脱敏上报描述符。
         </p>
-        <div className="badge-row" style={{ marginTop: 14 }}>
+        <div className="badge-row" style={{ marginTop: 14, justifyContent: 'center' }}>
           <button className="btn primary" disabled={busy} onClick={onConnectMouse}>
-            连接鼠标（0x3837）
+            连接鼠标（100+ 型号）
           </button>
           <button className="btn" disabled={busy} onClick={onLoadVirtualMouse}>
             加载虚拟 A7 V2 Pro 演示
           </button>
+          <button className="btn ghost" onClick={onOpenDeviceReport}>
+            上报我的设备
+          </button>
         </div>
+        {mouseBrands && (
+          <div className="brand-chip-wall">
+            {mouseBrands.brands.slice(0, 18).map((b) => (
+              <span key={b} className="brand-chip">
+                {b}
+              </span>
+            ))}
+            <span className="brand-chip muted">等 50+ 品牌</span>
+          </div>
+        )}
       </section>
     );
   }
+
+  const caps: MouseCapabilities =
+    profile?.capabilities.kind === 'mouse'
+      ? profile.capabilities
+      : {
+          kind: 'mouse',
+          dpiMin: 50,
+          dpiMax: 26000,
+          dpiStep: 50,
+          maxDpiStages: 6,
+          xyIndependentDpi: true,
+          pollingRatesHz: [...POLLING_RATE_LIST_8K],
+          lodOptionsMm: [1, 2],
+          debounceMinMs: 0,
+          debounceMaxMs: 20,
+          supportsMotionSync: true,
+          supportsRippleControl: true,
+          supportsAngleSnapping: true,
+          supportsSleepTimer: true,
+          supportsBatteryRead: true,
+          buttonCount: config.buttons.length,
+        };
 
   const stages = draftStages ?? config.dpiStages;
   const activeStage = config.activeDpiStage;
   const stageCount = draftStageCount ?? config.dpiStageCount;
   const hasDpiDraft = draftStages !== null || draftStageCount !== null;
   const activeDpiObj = stages[activeStage] ?? stages[0];
+  const pollingOptions = caps.pollingRatesHz.length > 0 ? caps.pollingRatesHz : [...POLLING_RATE_LIST_8K];
+  const hasButtonsTab = protocolSource === 'native' || config.buttons.length > 0;
 
   const updateStageDpi = (index: number, axis: 'x' | 'y' | 'both', value: number) => {
     const safe = Number.isFinite(value) ? value : 800;
-    const clamped = Math.max(50, Math.min(26000, Math.round(safe / 50) * 50));
+    const clamped = Math.max(
+      caps.dpiMin,
+      Math.min(caps.dpiMax, Math.round(safe / caps.dpiStep) * caps.dpiStep),
+    );
     const next = stages.map((s) => {
       if (s.index !== index) return s;
       if (axis === 'both') return { ...s, dpiX: clamped, dpiY: clamped };
@@ -156,8 +214,14 @@ export function MousePanel({
       <div className="panel-header-bar">
         <div>
           <h2 className="panel-title">
-            {handle.info.productName}
-            <span className="pill-tag">固件 {config.firmwareVersion ?? '-'}</span>
+            {profile?.displayName ?? handle.info.productName}
+            <VerificationBadge tier={verificationTier} note={profile?.verificationNote} />
+            <span className="pill-tag">
+              {protocolSource === 'native' ? '原生驱动' : 'OpenMouse 桥接'}
+            </span>
+            {config.firmwareVersion && (
+              <span className="pill-tag">固件 {config.firmwareVersion}</span>
+            )}
           </h2>
           <p className="muted" style={{ margin: '2px 0 0', fontSize: 12 }}>
             {formatHex(handle.info.vendorId)}:{formatHex(handle.info.productId)} · 当前{' '}
@@ -174,12 +238,14 @@ export function MousePanel({
             >
               性能与 DPI
             </button>
-            <button
-              className={`seg-btn ${subTab === 'buttons' ? 'active' : ''}`}
-              onClick={() => setSubTab('buttons')}
-            >
-              6 键可视化改键
-            </button>
+            {hasButtonsTab && (
+              <button
+                className={`seg-btn ${subTab === 'buttons' ? 'active' : ''}`}
+                onClick={() => setSubTab('buttons')}
+              >
+                {protocolSource === 'native' ? '6 键可视化改键' : `按键映射 (${config.buttons.length})`}
+              </button>
+            )}
             <button
               className={`seg-btn ${subTab === 'power' ? 'active' : ''}`}
               onClick={() => setSubTab('power')}
@@ -193,6 +259,12 @@ export function MousePanel({
         </div>
       </div>
 
+      {protocolSource === 'openmouse-bridge' && readOnly && (
+        <div className="notice">
+          🔒 该鼠标通过 <strong>OpenMouse 多品牌桥接层</strong> 接入，默认已开启<strong>只读安全保护</strong>。如需修改参数，请在左下角点击解锁（解锁前可自动保存一份配置快照）。
+        </div>
+      )}
+
       {subTab === 'performance' && (
         <div className="panel-stack fade-in">
           {/* DPI Multi-Stage Editor */}
@@ -205,27 +277,31 @@ export function MousePanel({
                 </p>
               </div>
               <div className="badge-row">
-                <label className="badge" style={{ cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={independentXY}
-                    onChange={(e) => setIndependentXY(e.target.checked)}
-                    style={{ marginRight: 6 }}
-                  />
-                  X / Y 独立轴
-                </label>
-                <select
-                  className="btn"
-                  value={stageCount}
-                  disabled={readOnly || busy}
-                  onChange={(e) => setDraftStageCount(Number(e.target.value))}
-                >
-                  {[1, 2, 3, 4, 5, 6].map((n) => (
-                    <option key={n} value={n}>
-                      启用 {n} 档
-                    </option>
-                  ))}
-                </select>
+                {caps.xyIndependentDpi && (
+                  <label className="badge" style={{ cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={independentXY}
+                      onChange={(e) => setIndependentXY(e.target.checked)}
+                      style={{ marginRight: 6 }}
+                    />
+                    X / Y 独立轴
+                  </label>
+                )}
+                {caps.maxDpiStages > 1 && (
+                  <select
+                    className="btn"
+                    value={stageCount}
+                    disabled={readOnly || busy}
+                    onChange={(e) => setDraftStageCount(Number(e.target.value))}
+                  >
+                    {Array.from({ length: Math.min(caps.maxDpiStages, stages.length) }, (_, idx) => idx + 1).map((n) => (
+                      <option key={n} value={n}>
+                        启用 {n} 档
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
 
@@ -253,9 +329,9 @@ export function MousePanel({
                         <input
                           type="number"
                           className="num-input"
-                          min={50}
-                          max={26000}
-                          step={50}
+                          min={caps.dpiMin}
+                          max={caps.dpiMax}
+                          step={caps.dpiStep}
                           disabled={readOnly || busy}
                           value={stage.dpiX}
                           onChange={(e) =>
@@ -288,9 +364,9 @@ export function MousePanel({
 
                     <input
                       type="range"
-                      min={50}
-                      max={26000}
-                      step={50}
+                      min={caps.dpiMin}
+                      max={caps.dpiMax}
+                      step={caps.dpiStep}
                       disabled={readOnly || busy}
                       value={stage.dpiX}
                       onChange={(e) =>
@@ -339,154 +415,176 @@ export function MousePanel({
           <div className="grid-2">
             <section className="card">
               <h3 style={{ marginTop: 0 }}>回报率与传感器精度（即点即生效）</h3>
-              <div style={{ marginBottom: 16 }}>
-                <div className="muted" style={{ marginBottom: 8 }}>
-                  2.4G 无线回报率（有线当前：{config.wiredPollingRateHz} Hz）
+              {caps.pollingRatesHz.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <div className="muted" style={{ marginBottom: 8 }}>
+                    回报率（有线：{config.wiredPollingRateHz} Hz · 无线：{config.wirelessPollingRateHz} Hz）
+                  </div>
+                  <div className="pill-group">
+                    {pollingOptions.map((hz) => (
+                      <button
+                        key={hz}
+                        className={`pill ${config.wirelessPollingRateHz === hz ? 'active' : ''}`}
+                        disabled={readOnly || busy}
+                        onClick={() => onSetPollingRate(hz, hz)}
+                      >
+                        {hz} Hz
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="pill-group">
-                  {POLLING_RATE_LIST_8K.map((hz) => (
-                    <button
-                      key={hz}
-                      className={`pill ${config.wirelessPollingRateHz === hz ? 'active' : ''}`}
-                      disabled={readOnly || busy}
-                      onClick={() => onSetPollingRate(config.wiredPollingRateHz, hz)}
-                    >
-                      {hz} Hz
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
 
-              <div className="row">
-                <span className="muted">静默高度（LOD）</span>
-                <div className="pill-group">
-                  {[1, 2].map((mm) => (
-                    <button
-                      key={mm}
-                      className={`pill ${config.lodMm === mm ? 'active' : ''}`}
-                      disabled={readOnly || busy}
-                      onClick={() =>
-                        onSetSensorFlags({
-                          lodMm: mm,
-                          motionSync: config.motionSync,
-                          angleSnapping: config.angleSnapping,
-                          rippleControl: config.rippleControl,
-                        })
+              {caps.lodOptionsMm.length > 0 && (
+                <div className="row">
+                  <span className="muted">静默高度（LOD）</span>
+                  <div className="pill-group">
+                    {caps.lodOptionsMm.map((mm) => (
+                      <button
+                        key={mm}
+                        className={`pill ${config.lodMm === mm ? 'active' : ''}`}
+                        disabled={readOnly || busy}
+                        onClick={() =>
+                          onSetSensorFlags({
+                            lodMm: mm,
+                            motionSync: config.motionSync,
+                            angleSnapping: config.angleSnapping,
+                            rippleControl: config.rippleControl,
+                          })
+                        }
+                      >
+                        {mm} mm
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {caps.debounceMaxMs > 0 && (
+                <>
+                  <div className="row">
+                    <span className="muted">按键防抖（Debounce · 松手生效）</span>
+                    <strong>{draftDebounce ?? config.debounceMs} ms</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min={caps.debounceMinMs}
+                    max={caps.debounceMaxMs}
+                    step={1}
+                    disabled={readOnly || busy}
+                    value={draftDebounce ?? config.debounceMs}
+                    onChange={(e) => setDraftDebounce(Number(e.target.value))}
+                    onPointerUp={() => {
+                      if (draftDebounce !== null && draftDebounce !== config.debounceMs) {
+                        onSetDebounce(draftDebounce);
                       }
-                    >
-                      {mm} mm
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="row">
-                <span className="muted">按键防抖（Debounce · 松手生效）</span>
-                <strong>{draftDebounce ?? config.debounceMs} ms</strong>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={20}
-                step={1}
-                disabled={readOnly || busy}
-                value={draftDebounce ?? config.debounceMs}
-                onChange={(e) => setDraftDebounce(Number(e.target.value))}
-                onPointerUp={() => {
-                  if (draftDebounce !== null && draftDebounce !== config.debounceMs) {
-                    onSetDebounce(draftDebounce);
-                  }
-                  setDraftDebounce(null);
-                }}
-                onKeyUp={() => {
-                  if (draftDebounce !== null && draftDebounce !== config.debounceMs) {
-                    onSetDebounce(draftDebounce);
-                  }
-                  setDraftDebounce(null);
-                }}
-                style={{ width: '100%' }}
-              />
+                      setDraftDebounce(null);
+                    }}
+                    onKeyUp={() => {
+                      if (draftDebounce !== null && draftDebounce !== config.debounceMs) {
+                        onSetDebounce(draftDebounce);
+                      }
+                      setDraftDebounce(null);
+                    }}
+                    style={{ width: '100%' }}
+                  />
+                </>
+              )}
             </section>
 
             <section className="card">
               <h3 style={{ marginTop: 0 }}>传感器算法与休眠策略</h3>
               <div className="toggle-list">
-                <label className="toggle-row">
-                  <div>
-                    <strong>Motion Sync（移动同步）</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>对齐传感器采样与 USB 轮询周期，轨迹更顺滑</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readOnly || busy}
-                    checked={config.motionSync}
-                    onChange={(e) =>
-                      onSetSensorFlags({
-                        lodMm: config.lodMm,
-                        motionSync: e.target.checked,
-                        angleSnapping: config.angleSnapping,
-                        rippleControl: config.rippleControl,
-                      })
-                    }
-                  />
-                </label>
-
-                <label className="toggle-row">
-                  <div>
-                    <strong>直线修正（Angle Snapping）</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>抑制水平/垂直微小抖动，适合制图与拉枪</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readOnly || busy}
-                    checked={config.angleSnapping}
-                    onChange={(e) =>
-                      onSetSensorFlags({
-                        lodMm: config.lodMm,
-                        motionSync: config.motionSync,
-                        angleSnapping: e.target.checked,
-                        rippleControl: config.rippleControl,
-                      })
-                    }
-                  />
-                </label>
-
-                <label className="toggle-row">
-                  <div>
-                    <strong>波纹控制（Ripple Control）</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>高 DPI 档位下平滑传感器高频微抖</div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    disabled={readOnly || busy}
-                    checked={config.rippleControl}
-                    onChange={(e) =>
-                      onSetSensorFlags({
-                        lodMm: config.lodMm,
-                        motionSync: config.motionSync,
-                        angleSnapping: config.angleSnapping,
-                        rippleControl: e.target.checked,
-                      })
-                    }
-                  />
-                </label>
-              </div>
-
-              <div style={{ marginTop: 14 }}>
-                <div className="muted" style={{ marginBottom: 8 }}>无线休眠时间</div>
-                <div className="pill-group">
-                  {SLEEP_PRESETS_MIN.map((m) => (
-                    <button
-                      key={m}
-                      className={`pill ${config.sleepMinutes === m ? 'active' : ''}`}
+                {caps.supportsMotionSync && (
+                  <label className="toggle-row">
+                    <div>
+                      <strong>Motion Sync（移动同步）</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>对齐传感器采样与 USB 轮询周期，轨迹更顺滑</div>
+                    </div>
+                    <input
+                      type="checkbox"
                       disabled={readOnly || busy}
-                      onClick={() => onSetSleepMinutes(m)}
-                    >
-                      {m === 0 ? '永不' : `${m} 分`}
-                    </button>
-                  ))}
-                </div>
+                      checked={config.motionSync}
+                      onChange={(e) =>
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: e.target.checked,
+                          angleSnapping: config.angleSnapping,
+                          rippleControl: config.rippleControl,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+
+                {caps.supportsAngleSnapping && (
+                  <label className="toggle-row">
+                    <div>
+                      <strong>直线修正（Angle Snapping）</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>抑制水平/垂直微小抖动，适合制图与拉枪</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={readOnly || busy}
+                      checked={config.angleSnapping}
+                      onChange={(e) =>
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: config.motionSync,
+                          angleSnapping: e.target.checked,
+                          rippleControl: config.rippleControl,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+
+                {caps.supportsRippleControl && (
+                  <label className="toggle-row">
+                    <div>
+                      <strong>波纹控制（Ripple Control）</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>高 DPI 档位下平滑传感器高频微抖</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={readOnly || busy}
+                      checked={config.rippleControl}
+                      onChange={(e) =>
+                        onSetSensorFlags({
+                          lodMm: config.lodMm,
+                          motionSync: config.motionSync,
+                          angleSnapping: config.angleSnapping,
+                          rippleControl: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                )}
+
+                {!caps.supportsMotionSync && !caps.supportsAngleSnapping && !caps.supportsRippleControl && (
+                  <p className="muted" style={{ fontSize: 13 }}>
+                    当前设备未暴露独立的传感器算法开关。
+                  </p>
+                )}
               </div>
+
+              {caps.supportsSleepTimer && (
+                <div style={{ marginTop: 14 }}>
+                  <div className="muted" style={{ marginBottom: 8 }}>无线休眠时间</div>
+                  <div className="pill-group">
+                    {SLEEP_PRESETS_MIN.map((m) => (
+                      <button
+                        key={m}
+                        className={`pill ${config.sleepMinutes === m ? 'active' : ''}`}
+                        disabled={readOnly || busy}
+                        onClick={() => onSetSleepMinutes(m)}
+                      >
+                        {m === 0 ? '永不' : `${m} 分`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           </div>
         </div>
@@ -541,69 +639,88 @@ export function MousePanel({
       )}
 
       {subTab === 'power' && (
-        <div className="grid-2 fade-in">
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>macOS 原生电量与启动设置</h3>
-            {runtimeKind === 'tauri' ? (
-              <>
-                <label className="toggle-row" style={{ marginBottom: 12 }}>
-                  <div>
-                    <strong>登录 macOS 时静默启动到菜单栏</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      Rust 后台每 60s 低频查询电量，休眠不唤醒，20% / 10% 各提醒一次
+        <div className="panel-stack fade-in">
+          <div className="grid-2">
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>macOS 原生电量与启动设置</h3>
+              {runtimeKind === 'tauri' ? (
+                <>
+                  <label className="toggle-row" style={{ marginBottom: 12 }}>
+                    <div>
+                      <strong>登录 macOS 时静默启动到菜单栏</strong>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        Rust 后台每 60s 低频查询电量，休眠不唤醒，20% / 10% 各提醒一次
+                      </div>
                     </div>
-                  </div>
+                    <input
+                      type="checkbox"
+                      checked={autostart}
+                      onChange={(e) => onToggleAutostart(e.target.checked)}
+                    />
+                  </label>
+                </>
+              ) : (
+                <p className="muted">当前为网页版 WebHID 模式；安装 macOS 原生客户端可开启菜单栏电量常驻与开机自启。</p>
+              )}
+
+              {btBatteries.length > 0 && (
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+                  <div className="muted" style={{ marginBottom: 6 }}>macOS 蓝牙标准电量（只读）：</div>
+                  {btBatteries.map((b) => (
+                    <div className="row" key={`${b.name}-${b.address ?? ''}`}>
+                      <span>{b.name}</span>
+                      <strong>{b.percent}%</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>鼠标板载配置 JSON 备份与恢复</h3>
+              <p className="muted">
+                导出当前 DPI、回报率、传感器开关与休眠配置快照，导入时自动校验参数合法性。
+              </p>
+              {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
+              <div className="badge-row" style={{ marginTop: 12 }}>
+                <button className="btn" onClick={onExportBackup}>
+                  导出配置 JSON
+                </button>
+                <label
+                  className="btn primary"
+                  style={{
+                    opacity: readOnly || busy ? 0.45 : 1,
+                    pointerEvents: readOnly || busy ? 'none' : 'auto',
+                  }}
+                >
+                  导入并恢复 JSON
                   <input
-                    type="checkbox"
-                    checked={autostart}
-                    onChange={(e) => onToggleAutostart(e.target.checked)}
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleFileImport}
                   />
                 </label>
-              </>
-            ) : (
-              <p className="muted">当前为网页版 WebHID 模式；安装 macOS 原生客户端可开启菜单栏电量常驻与开机自启。</p>
-            )}
+                <button className="btn ghost" onClick={onOpenDeviceReport}>
+                  上报设备诊断
+                </button>
+              </div>
+            </section>
+          </div>
 
-            {btBatteries.length > 0 && (
-              <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                <div className="muted" style={{ marginBottom: 6 }}>macOS 蓝牙标准电量（只读）：</div>
-                {btBatteries.map((b) => (
-                  <div className="row" key={`${b.name}-${b.address ?? ''}`}>
-                    <span>{b.name}</span>
-                    <strong>{b.percent}%</strong>
+          {config.extraTelemetry && Object.keys(config.extraTelemetry).length > 0 && (
+            <section className="card">
+              <h3 style={{ marginTop: 0 }}>通用协议扩展参数（只读诊断）</h3>
+              <div className="telemetry-grid">
+                {Object.entries(config.extraTelemetry).map(([k, v]) => (
+                  <div className="telemetry-item" key={k}>
+                    <span className="muted">{k}</span>
+                    <strong>{v}</strong>
                   </div>
                 ))}
               </div>
-            )}
-          </section>
-
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>鼠标板载配置 JSON 备份与恢复</h3>
-            <p className="muted">
-              导出当前 6 档 DPI、回报率、传感器开关与休眠配置快照，导入时自动校验参数合法性。
-            </p>
-            {importError && <p style={{ color: 'var(--red)', fontSize: 12 }}>{importError}</p>}
-            <div className="badge-row" style={{ marginTop: 12 }}>
-              <button className="btn" onClick={onExportBackup}>
-                导出配置 JSON
-              </button>
-              <label
-                className="btn primary"
-                style={{
-                  opacity: readOnly || busy ? 0.45 : 1,
-                  pointerEvents: readOnly || busy ? 'none' : 'auto',
-                }}
-              >
-                导入并恢复 JSON
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  style={{ display: 'none' }}
-                  onChange={handleFileImport}
-                />
-              </label>
-            </div>
-          </section>
+            </section>
+          )}
         </div>
       )}
 

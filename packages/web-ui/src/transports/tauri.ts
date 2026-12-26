@@ -35,6 +35,27 @@ interface RawRustHidDevice {
   interface_number: number;
 }
 
+interface RawInputReportEvent {
+  path: string;
+  report_id: number;
+  data: number[];
+}
+
+const inputListenersByPath = new Map<string, Set<InputReportListener>>();
+let sharedInputUnlistenPromise: Promise<UnlistenFn> | null = null;
+
+function ensureSharedInputListener(): void {
+  if (sharedInputUnlistenPromise || !isTauriRuntime()) return;
+  sharedInputUnlistenPromise = listen<RawInputReportEvent>('hid-input-report', (ev) => {
+    const set = inputListenersByPath.get(ev.payload.path);
+    if (!set || set.size === 0) return;
+    const data = new Uint8Array(ev.payload.data);
+    for (const listener of set) {
+      listener(ev.payload.report_id, new Uint8Array(data));
+    }
+  });
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -43,6 +64,7 @@ class TauriHidDeviceHandle implements HidDeviceHandle {
   public readonly info: HidDeviceDescriptor;
   public isOpen = false;
   private readonly devicePath: string;
+  private hasNumberedReports = false;
 
   constructor(raw: RawRustHidDevice) {
     this.devicePath = raw.path;
@@ -59,14 +81,30 @@ class TauriHidDeviceHandle implements HidDeviceHandle {
     };
   }
 
+  setNumberedReports(enabled: boolean): void {
+    this.hasNumberedReports = enabled;
+  }
+
   async open(): Promise<void> {
     await invoke('hid_open_device', { path: this.devicePath });
     this.isOpen = true;
   }
 
   async close(): Promise<void> {
+    inputListenersByPath.delete(this.devicePath);
     await invoke('hid_close_device', { path: this.devicePath });
     this.isOpen = false;
+  }
+
+  async getReportDescriptor(): Promise<Uint8Array | null> {
+    try {
+      const bytes = await invoke<number[]>('hid_get_report_descriptor', {
+        path: this.devicePath,
+      });
+      return bytes.length > 0 ? new Uint8Array(bytes) : null;
+    } catch {
+      return null;
+    }
   }
 
   async sendFeatureReport(reportId: number, data: Uint8Array): Promise<void> {
@@ -120,8 +158,32 @@ class TauriHidDeviceHandle implements HidDeviceHandle {
     return { reportId: 0, data: new Uint8Array(bytes) };
   }
 
-  onInputReport(_listener: InputReportListener): () => void {
-    return () => {};
+  onInputReport(listener: InputReportListener): () => void {
+    ensureSharedInputListener();
+    let set = inputListenersByPath.get(this.devicePath);
+    const shouldStart = !set || set.size === 0;
+    if (!set) {
+      set = new Set();
+      inputListenersByPath.set(this.devicePath, set);
+    }
+    set.add(listener);
+
+    if (shouldStart) {
+      invoke('hid_start_input_stream', {
+        path: this.devicePath,
+        hasNumberedReports: this.hasNumberedReports,
+      }).catch(() => {});
+    }
+
+    return () => {
+      const current = inputListenersByPath.get(this.devicePath);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        inputListenersByPath.delete(this.devicePath);
+        invoke('hid_stop_input_stream', { path: this.devicePath }).catch(() => {});
+      }
+    };
   }
 }
 
@@ -232,4 +294,64 @@ export async function setNativeWindowTheme(mode: 'system' | 'light' | 'dark'): P
 export async function subscribeWindowWillHide(handler: () => void): Promise<UnlistenFn | null> {
   if (!isTauriRuntime()) return null;
   return listen('window-will-hide', () => handler());
+}
+
+export interface RunningAppInfoDto {
+  bundle_id: string;
+  name: string;
+}
+
+export interface AppSceneRuleDto {
+  id: string;
+  bundle_id: string;
+  app_name: string;
+  scene_id: string;
+  mouse_dpi_stage: number;
+  keyboard_profile_index: number;
+  enabled: boolean;
+}
+
+export interface AutoSceneConfigDto {
+  enabled: boolean;
+  default_scene_id: string | null;
+  default_mouse_dpi_stage: number | null;
+  default_keyboard_profile_index: number | null;
+  rules: AppSceneRuleDto[];
+}
+
+export interface FrontmostAppEventDto {
+  bundle_id: string;
+  name: string;
+  matched_scene_id: string | null;
+  applied_in_backend: boolean;
+}
+
+export async function listMacRunningApps(): Promise<RunningAppInfoDto[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<RunningAppInfoDto[]>('macos_list_running_apps');
+}
+
+export async function getMacFrontmostApp(): Promise<RunningAppInfoDto | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<RunningAppInfoDto | null>('macos_get_frontmost_app');
+}
+
+export async function syncAutoSceneConfig(
+  config: AutoSceneConfigDto,
+  allowMouseWrite: boolean,
+  allowKbWrite: boolean,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('auto_scene_set_config', {
+    config,
+    allowMouseWrite,
+    allowKbWrite,
+  });
+}
+
+export async function subscribeFrontmostApp(
+  handler: (event: FrontmostAppEventDto) => void,
+): Promise<UnlistenFn | null> {
+  if (!isTauriRuntime()) return null;
+  return listen<FrontmostAppEventDto>('frontmost-app-changed', (ev) => handler(ev.payload));
 }

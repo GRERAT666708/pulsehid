@@ -15,6 +15,7 @@ import {
   type MouseConfigState,
   type ProtocolLogEntry,
   type SocdPairConfig,
+  type VerificationTier,
 } from '@pulsehid/hid-core';
 import {
   ACE68_PHYSICAL_LAYOUT,
@@ -39,41 +40,81 @@ import {
   encodeInvertedPayload,
   encodeTriggerRecord,
   formatKeyEntryLabel,
-  getKeyboardHidFilters,
-  getMouseHidFilters,
+  getAllSupportedKeyboardFilters,
+  getAllSupportedMouseFilters,
   LONG_PAYLOAD_LENGTH,
   matchDeviceProfile,
   MCHOSE_0X41E4_KEYBOARDS,
   REALTEK_0X3837_DEVICES,
   REPORT_ID_LONG,
   REPORT_ID_SHORT,
+  resolveKeyboardSession,
+  resolveMouseSession,
+  selectBestKeyboardSession,
+  selectBestMouseSession,
   SHORT_PAYLOAD_LENGTH,
+  type BridgedKeyboardState,
+  type ResolvedKeyboardSession,
+  type ResolvedMouseSession,
 } from '@pulsehid/protocols';
 import { WebHidTransport } from './transports/webhid.js';
 import {
   applyCustomJointScene,
   getAutostartEnabled,
+  getMacFrontmostApp,
   getMonitorTelemetry,
   isTauriRuntime,
   listMacBluetoothBatteries,
   setAutostartEnabled,
   setNativeWindowTheme,
+  subscribeFrontmostApp,
   subscribeTelemetry,
+  syncAutoSceneConfig,
   TauriHidTransport,
   updateMacTrayBattery,
   type BluetoothBatteryInfo,
+  type RunningAppInfoDto,
   type TelemetrySnapshotDto,
 } from './transports/tauri.js';
 import { MousePanel } from './components/mouse/MousePanel.js';
 import { HallEffectPanel } from './components/keyboard/HallEffectPanel.js';
+import { BridgedKeyboardPanel } from './components/keyboard/BridgedKeyboardPanel.js';
 import { ToastStack, type ToastItem } from './components/common/ToastStack.js';
+import { WriteUnlockModal } from './components/common/WriteUnlockModal.js';
+import { DeviceReportModal } from './components/common/DeviceReportModal.js';
+import {
+  AutoScenePanel,
+  buildAutoSceneDto,
+  type AutoSceneUiState,
+} from './components/common/AutoScenePanel.js';
 import './styles.css';
 
-type ActiveSection = 'mouse' | 'keyboard' | 'inspector';
+type ActiveSection = 'mouse' | 'keyboard' | 'autoscene' | 'inspector';
 type ThemePreference = 'system' | 'light' | 'dark';
 
 const SCENES_STORAGE_KEY = 'pulsehid-joint-scenes-v1';
+const AUTO_SCENES_STORAGE_KEY = 'pulsehid-auto-scenes-v1';
 const THEME_STORAGE_KEY = 'pulsehid-theme-pref-v1';
+
+const DEFAULT_AUTO_SCENE_STATE: AutoSceneUiState = {
+  enabled: false,
+  defaultSceneId: 'work',
+  rules: [],
+};
+
+function loadSavedAutoSceneState(): AutoSceneUiState {
+  try {
+    const raw = localStorage.getItem(AUTO_SCENES_STORAGE_KEY);
+    if (!raw) return DEFAULT_AUTO_SCENE_STATE;
+    const parsed = JSON.parse(raw) as AutoSceneUiState;
+    if (parsed && typeof parsed.enabled === 'boolean' && Array.isArray(parsed.rules)) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_AUTO_SCENE_STATE;
+}
 
 function loadSavedThemePref(): ThemePreference {
   try {
@@ -299,13 +340,25 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(1);
 
+  const [mouseSession, setMouseSession] = useState<ResolvedMouseSession | null>(null);
   const [mouseHandle, setMouseHandle] = useState<HidDeviceHandle | null>(null);
   const [mouseConfig, setMouseConfig] = useState<MouseConfigState | null>(null);
+
+  const [keyboardSession, setKeyboardSession] = useState<ResolvedKeyboardSession | null>(null);
   const [keyboardHandle, setKeyboardHandle] = useState<HidDeviceHandle | null>(null);
   const [keyboardState, setKeyboardState] = useState<HallEffectConfigState | null>(null);
+  const [bridgedKbState, setBridgedKbState] = useState<BridgedKeyboardState | null>(null);
+
+  const [autoSceneState, setAutoSceneState] = useState<AutoSceneUiState>(loadSavedAutoSceneState);
+  const [frontmostApp, setFrontmostApp] = useState<RunningAppInfoDto | null>(null);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+
+  const mouseSessionRef = useRef<ResolvedMouseSession | null>(null);
   const keyboardHandleRef = useRef<HidDeviceHandle | null>(null);
   const keyboardStateRef = useRef<HallEffectConfigState | null>(null);
   const readOnlyRef = useRef(readOnly);
+  mouseSessionRef.current = mouseSession;
   keyboardHandleRef.current = keyboardHandle;
   keyboardStateRef.current = keyboardState;
   readOnlyRef.current = readOnly;
@@ -357,43 +410,78 @@ export function App() {
   }, []);
 
   const getMouseAdapter = (handle: HidDeviceHandle) => {
+    if (mouseSession && mouseSession.handle === handle) {
+      return mouseSession.adapter;
+    }
     const profile = matchDeviceProfile(handle.info) ?? REALTEK_0X3837_DEVICES[0];
     return createMouseAdapter(profile);
   };
 
   const getKeyboardAdapter = (handle: HidDeviceHandle) => {
+    if (keyboardSession?.kind === 'native-hall-effect' && keyboardSession.handle === handle) {
+      return keyboardSession.adapter;
+    }
     const profile = matchDeviceProfile(handle.info) ?? MCHOSE_0X41E4_KEYBOARDS[0];
     return createHallEffectAdapter(profile);
   };
 
   const bindAndReadMouse = useCallback(
-    async (handle: HidDeviceHandle, silent = false) => {
+    async (handle: HidDeviceHandle, silent = false, preResolved?: ResolvedMouseSession) => {
       setBusy(true);
       try {
         await handle.open();
+        const resolved =
+          preResolved ??
+          (await resolveMouseSession(handle)) ?? {
+            kind: 'native' as const,
+            tier: 'verified' as const,
+            adapter: createMouseAdapter(matchDeviceProfile(handle.info) ?? REALTEK_0X3837_DEVICES[0]),
+            handle,
+          };
+
+        setMouseSession(resolved);
         setMouseHandle(handle);
-        const adapter = getMouseAdapter(handle);
-        const cfg = await adapter.readConfig(handle, {
+
+        const cfg = await resolved.adapter.readConfig(handle, {
           readOnly: true,
           pacingDelayMs: handle instanceof MockHidDeviceHandle ? 0 : 25,
           onLog: appendLog,
         });
-        // Restore persisted LOD since 0x12 0x67 doesn't report LOD back
-        try {
-          const savedLod = Number(
-            localStorage.getItem(`pulsehid-lod-${handle.info.productId}`) ??
-              localStorage.getItem(`openhid-lod-${handle.info.productId}`),
-          );
-          if (savedLod === 1 || savedLod === 2) cfg.lodMm = savedLod;
-        } catch {
-          // ignore
+
+        // For non-Tier-1 bridged devices, automatically engage Safe Read-Only lock by default
+        const effectiveTier: VerificationTier =
+          resolved.adapter.profile.verificationTier ?? resolved.tier;
+        if (resolved.kind === 'openmouse-bridge' && effectiveTier !== 'verified') {
+          setReadOnly(true);
         }
+
+        // Restore persisted LOD for RealTek native mice since 0x12 0x67 omits LOD
+        if (resolved.kind === 'native') {
+          try {
+            const savedLod = Number(
+              localStorage.getItem(`pulsehid-lod-${handle.info.productId}`) ??
+                localStorage.getItem(`openhid-lod-${handle.info.productId}`),
+            );
+            if (savedLod === 1 || savedLod === 2) cfg.lodMm = savedLod;
+          } catch {
+            // ignore
+          }
+        }
+
         setMouseConfig(cfg);
         if (cfg.battery && cfg.battery.percent > 0 && runtimeKind === 'tauri') {
-          await updateMacTrayBattery(handle.info.productName, cfg.battery.percent);
+          await updateMacTrayBattery(
+            resolved.adapter.profile.displayName || handle.info.productName,
+            cfg.battery.percent,
+          );
         }
         if (!silent) {
-          pushToast('success', `已连接 ${handle.info.productName}（电量 ${cfg.battery?.percent ?? '--'}%）`);
+          pushToast(
+            'success',
+            `已连接 ${resolved.adapter.profile.displayName}${
+              resolved.kind === 'openmouse-bridge' ? '（多品牌桥接 · 已默认只读保护）' : ''
+            }`,
+          );
         }
       } catch (err) {
         if (!silent) pushToast('error', `读取鼠标失败：${String(err)}`);
@@ -405,19 +493,48 @@ export function App() {
   );
 
   const bindAndReadKeyboard = useCallback(
-    async (handle: HidDeviceHandle, silent = false) => {
+    async (handle: HidDeviceHandle, silent = false, preResolved?: ResolvedKeyboardSession) => {
       setBusy(true);
       try {
         await handle.open();
+        const resolved =
+          preResolved ??
+          (await resolveKeyboardSession(handle)) ?? {
+            kind: 'native-hall-effect' as const,
+            tier: 'verified' as const,
+            adapter: createHallEffectAdapter(
+              matchDeviceProfile(handle.info) ?? MCHOSE_0X41E4_KEYBOARDS[0],
+            ),
+            handle,
+          };
+
+        setKeyboardSession(resolved);
         setKeyboardHandle(handle);
-        const adapter = getKeyboardAdapter(handle);
-        const st = await adapter.readConfig(handle, { readOnly: true, onLog: appendLog });
-        setKeyboardState(st);
-        if (!silent) {
-          pushToast('success', `已连接 ${handle.info.productName}（Profile ${st.activeProfile + 1}）`);
+
+        if (resolved.kind === 'native-hall-effect') {
+          setBridgedKbState(null);
+          const st = await resolved.adapter.readConfig(handle, {
+            readOnly: true,
+            onLog: appendLog,
+          });
+          setKeyboardState(st);
+          if (!silent) {
+            pushToast('success', `已连接 ${handle.info.productName}（Profile ${st.activeProfile + 1}）`);
+          }
+        } else {
+          setKeyboardState(null);
+          setReadOnly(true);
+          const st = await resolved.adapter.readStatus({ readOnly: true, onLog: appendLog });
+          setBridgedKbState(st);
+          if (!silent) {
+            pushToast(
+              'success',
+              `已连接 ${st.brand} ${st.name}（多品牌桥接 · 已默认只读保护）`,
+            );
+          }
         }
       } catch (err) {
-        if (!silent) pushToast('error', `读取磁轴键盘失败：${String(err)}`);
+        if (!silent) pushToast('error', `读取键盘失败：${String(err)}`);
       } finally {
         setBusy(false);
       }
@@ -425,15 +542,20 @@ export function App() {
     [appendLog, pushToast],
   );
 
-  // Seamless auto-discover & auto-connect on startup (Tauri & previously authorized WebHID)
+  // Seamless auto-discover & auto-connect on startup (Priority-1 Native -> Priority-2 OpenMouse Bridge)
   const autoDiscoverAll = useCallback(
     async (silent = true) => {
       if (!transport.isSupported()) return;
       try {
-        const mice = await transport.listDevices(getMouseHidFilters());
-        if (mice[0]) await bindAndReadMouse(mice[0], silent);
-        const kbs = await transport.listDevices(getKeyboardHidFilters());
-        if (kbs[0]) await bindAndReadKeyboard(kbs[0], silent);
+        const allHandles = await transport.listDevices();
+        const bestMouse = await selectBestMouseSession(allHandles);
+        if (bestMouse) {
+          await bindAndReadMouse(bestMouse.handle, silent, bestMouse);
+        }
+        const bestKb = await selectBestKeyboardSession(allHandles);
+        if (bestKb) {
+          await bindAndReadKeyboard(bestKb.handle, silent, bestKb);
+        }
       } catch {
         // ignore silent discovery errors
       }
@@ -447,19 +569,69 @@ export function App() {
 
   useEffect(() => {
     if (runtimeKind !== 'tauri') return;
-    let unlisten: (() => void) | null = null;
+    let unlistenTelemetry: (() => void) | null = null;
+    let unlistenFrontmost: (() => void) | null = null;
     listMacBluetoothBatteries().then(setBtBatteries).catch(() => {});
     getAutostartEnabled().then(setAutostart).catch(() => {});
     getMonitorTelemetry(false).then(setTelemetry).catch(() => {});
+    getMacFrontmostApp().then(setFrontmostApp).catch(() => {});
     subscribeTelemetry((snap) => setTelemetry(snap))
       .then((fn) => {
-        unlisten = fn;
+        unlistenTelemetry = fn;
+      })
+      .catch(() => {});
+    subscribeFrontmostApp((ev) => {
+      setFrontmostApp({ bundle_id: ev.bundle_id, name: ev.name });
+      if (ev.matched_scene_id) {
+        setActiveSceneId(ev.matched_scene_id);
+        // Also switch unlocked bridged OpenMouse mice (which live in TS rather than Rust monitor.rs)
+        const curSession = mouseSessionRef.current;
+        if (!readOnlyRef.current && curSession?.kind === 'openmouse-bridge') {
+          const matchedScene = scenes.find((s) => s.id === ev.matched_scene_id);
+          if (matchedScene && mouseConfig) {
+            curSession.adapter
+              .setDpiConfig(
+                curSession.handle,
+                {
+                  wiredDpiStage: matchedScene.mouseDpiStage,
+                  wirelessDpiStage: matchedScene.mouseDpiStage,
+                  dpiStageCount: mouseConfig.dpiStageCount,
+                  dpiStages: mouseConfig.dpiStages,
+                },
+                { readOnly: false, onLog: appendLog },
+              )
+              .catch(() => {});
+          }
+        }
+      }
+    })
+      .then((fn) => {
+        unlistenFrontmost = fn;
       })
       .catch(() => {});
     return () => {
-      unlisten?.();
+      unlistenTelemetry?.();
+      unlistenFrontmost?.();
     };
-  }, [runtimeKind]);
+  }, [appendLog, mouseConfig, runtimeKind, scenes]);
+
+  // Sync macOS NSWorkspace auto-scene rules + per-device read-only guard to Rust backend
+  useEffect(() => {
+    if (runtimeKind !== 'tauri') return;
+    const dto = buildAutoSceneDto(autoSceneState, scenes);
+    const allowMouseWrite = !readOnly && mouseSession?.kind !== 'openmouse-bridge';
+    const allowKbWrite = !readOnly && keyboardSession?.kind !== 'openmouse-bridge';
+    syncAutoSceneConfig(dto, allowMouseWrite, allowKbWrite).catch(() => {});
+  }, [autoSceneState, keyboardSession?.kind, mouseSession?.kind, readOnly, runtimeKind, scenes]);
+
+  const persistAutoSceneState = (next: AutoSceneUiState) => {
+    setAutoSceneState(next);
+    try {
+      localStorage.setItem(AUTO_SCENES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
 
   const persistScenes = (next: JointSceneConfig[]) => {
     setScenes(next);
@@ -476,12 +648,23 @@ export function App() {
       return;
     }
     try {
-      const h = await transport.requestDevice(getMouseHidFilters());
-      if (!h) {
-        pushToast('info', '未检测到兼容 0x3837 鼠标');
-        return;
+      if (runtimeKind === 'tauri') {
+        const all = await transport.listDevices();
+        const best = await selectBestMouseSession(all);
+        if (!best) {
+          pushToast('info', '未检测到已连接的兼容鼠标；可点击「上报我的设备」提交新型号');
+          return;
+        }
+        await bindAndReadMouse(best.handle, false, best);
+      } else {
+        const filters = await getAllSupportedMouseFilters();
+        const h = await transport.requestDevice(filters);
+        if (!h) {
+          pushToast('info', '未选择兼容鼠标');
+          return;
+        }
+        await bindAndReadMouse(h, false);
       }
-      await bindAndReadMouse(h, false);
       setSection('mouse');
     } catch (err) {
       pushToast('error', `连接鼠标失败：${String(err)}`);
@@ -494,12 +677,23 @@ export function App() {
       return;
     }
     try {
-      const h = await transport.requestDevice(getKeyboardHidFilters());
-      if (!h) {
-        pushToast('info', '未检测到 Ace 68 Air-III（0x41E4:0x2132）');
-        return;
+      if (runtimeKind === 'tauri') {
+        const all = await transport.listDevices();
+        const best = await selectBestKeyboardSession(all);
+        if (!best) {
+          pushToast('info', '未检测到已连接的兼容键盘；可点击「上报我的设备」提交新型号');
+          return;
+        }
+        await bindAndReadKeyboard(best.handle, false, best);
+      } else {
+        const filters = await getAllSupportedKeyboardFilters();
+        const h = await transport.requestDevice(filters);
+        if (!h) {
+          pushToast('info', '未选择兼容键盘');
+          return;
+        }
+        await bindAndReadKeyboard(h, false);
       }
-      await bindAndReadKeyboard(h, false);
       setSection('keyboard');
     } catch (err) {
       pushToast('error', `连接键盘失败：${String(err)}`);
@@ -950,6 +1144,74 @@ export function App() {
     }
   };
 
+  const hasNonVerifiedDevice =
+    (mouseSession !== null && mouseSession.kind === 'openmouse-bridge') ||
+    (keyboardSession !== null && keyboardSession.kind === 'openmouse-bridge');
+
+  const activeUnlockDeviceName =
+    section === 'keyboard' && keyboardSession?.kind === 'openmouse-bridge'
+      ? keyboardSession.adapter.profile.displayName
+      : mouseSession?.kind === 'openmouse-bridge'
+        ? mouseSession.adapter.profile.displayName
+        : keyboardSession?.adapter.profile.displayName ?? '多品牌桥接设备';
+
+  const activeUnlockTier: VerificationTier =
+    section === 'keyboard' && keyboardSession?.kind === 'openmouse-bridge'
+      ? keyboardSession.adapter.profile.verificationTier ?? keyboardSession.tier
+      : mouseSession?.kind === 'openmouse-bridge'
+        ? mouseSession.adapter.profile.verificationTier ?? mouseSession.tier
+        : 'experimental';
+
+  const handleRequestToggleReadOnly = (nextReadOnly: boolean) => {
+    if (nextReadOnly) {
+      setReadOnly(true);
+      pushToast('warn', '已开启只读安全锁（禁止写入硬件）');
+      return;
+    }
+    if (hasNonVerifiedDevice) {
+      setUnlockModalOpen(true);
+      return;
+    }
+    setReadOnly(false);
+    pushToast('info', '已解锁正常读写模式');
+  };
+
+  const handleConfirmUnlock = (saveSnapshot: boolean) => {
+    if (saveSnapshot && mouseHandle && mouseConfig) {
+      const backup = getMouseAdapter(mouseHandle).exportBackup(mouseConfig);
+      try {
+        localStorage.setItem(`pulsehid-auto-snapshot-${backup.deviceId}`, JSON.stringify(backup));
+      } catch {
+        // ignore
+      }
+      triggerJsonDownload(
+        `pulsehid-snapshot-${backup.deviceId}-${new Date().toISOString().slice(0, 10)}.json`,
+        backup,
+      );
+    }
+    setUnlockModalOpen(false);
+    setReadOnly(false);
+    pushToast(
+      'info',
+      saveSnapshot ? '已保存配置快照并解锁本次写入' : '已解锁本次会话写入权限',
+    );
+  };
+
+  const handleBridgedKbAction = (
+    successMsg: string,
+    fn: (adapter: Extract<ResolvedKeyboardSession, { kind: 'openmouse-bridge' }>['adapter']) => Promise<void>,
+  ) => {
+    if (!keyboardSession || keyboardSession.kind !== 'openmouse-bridge') return;
+    runAction(successMsg, async () => {
+      await fn(keyboardSession.adapter);
+      const refreshed = await keyboardSession.adapter.readStatus({
+        readOnly: true,
+        onLog: appendLog,
+      });
+      setBridgedKbState(refreshed);
+    });
+  };
+
   const liveMouseBattery =
     telemetry?.percent && telemetry.percent > 0
       ? telemetry.percent
@@ -966,7 +1228,7 @@ export function App() {
           <div>
             <div className="brand-name">PulseHID</div>
             <div className="brand-sub">
-              {runtimeKind === 'tauri' ? 'macOS 原生引擎' : 'WebHID 网页版'} · GPL-3.0
+              {runtimeKind === 'tauri' ? 'macOS 原生引擎' : 'WebHID 网页版'} · AGPL-3.0
             </div>
           </div>
         </div>
@@ -991,11 +1253,14 @@ export function App() {
             <div className="device-nav-left">
               <span className={`pulse-dot ${mouseHandle ? 'green' : 'gray'}`} />
               <div>
-                <div className="device-nav-title">{mouseHandle ? 'A7 V2 Pro' : '鼠标（未连接）'}</div>
+                <div className="device-nav-title">
+                  {mouseSession?.adapter.profile.displayName ??
+                    (mouseHandle ? mouseHandle.info.productName : '鼠标（未连接）')}
+                </div>
                 <div className="device-nav-meta">
                   {mouseConfig
                     ? `${mouseConfig.dpiStages[mouseConfig.activeDpiStage]?.dpiX ?? 800} DPI · ${mouseConfig.wirelessPollingRateHz}Hz`
-                    : '点击连接或演示'}
+                    : '支持 100+ 电竞鼠标'}
                 </div>
               </div>
             </div>
@@ -1010,16 +1275,42 @@ export function App() {
               <span className={`pulse-dot ${keyboardHandle ? 'green' : 'gray'}`} />
               <div>
                 <div className="device-nav-title">
-                  {keyboardHandle ? 'Ace 68 Air-III' : '磁轴键盘（未连接）'}
+                  {bridgedKbState
+                    ? bridgedKbState.name
+                    : keyboardHandle
+                      ? 'Ace 68 Air-III'
+                      : '键盘（未连接）'}
                 </div>
                 <div className="device-nav-meta">
                   {keyboardState
                     ? `Profile ${keyboardState.activeProfile + 1} · ${keyboardState.macMode ? 'Mac' : 'Win'}`
-                    : '点击连接或演示'}
+                    : bridgedKbState
+                      ? `${bridgedKbState.brand} · 桥接`
+                      : '支持 16 品牌磁轴/VIA'}
                 </div>
               </div>
             </div>
-            <span className="kb-mini-pill">68</span>
+            <span className="kb-mini-pill">
+              {bridgedKbState ? bridgedKbState.brand.slice(0, 3).toUpperCase() : '68'}
+            </span>
+          </button>
+
+          <button
+            className={`device-nav-card ${section === 'autoscene' ? 'active' : ''}`}
+            onClick={() => setSection('autoscene')}
+          >
+            <div className="device-nav-left">
+              <span className={`pulse-dot ${autoSceneState.enabled ? 'green' : 'gray'}`} />
+              <div>
+                <div className="device-nav-title">App 自动场景联动</div>
+                <div className="device-nav-meta">
+                  {autoSceneState.enabled
+                    ? `已启用 · ${autoSceneState.rules.filter((r) => r.enabled).length} 条规则`
+                    : 'macOS 前台应用自动切换'}
+                </div>
+              </div>
+            </div>
+            <span className="kb-mini-pill">APP</span>
           </button>
         </div>
 
@@ -1169,13 +1460,7 @@ export function App() {
             <input
               type="checkbox"
               checked={readOnly}
-              onChange={(e) => {
-                setReadOnly(e.target.checked);
-                pushToast(
-                  e.target.checked ? 'warn' : 'info',
-                  e.target.checked ? '已开启只读安全锁（禁止写入硬件）' : '已解锁正常读写模式',
-                );
-              }}
+              onChange={(e) => handleRequestToggleReadOnly(e.target.checked)}
             />
             <span>{readOnly ? '🔒 只读保护中' : '🔓 正常读写模式'}</span>
           </label>
@@ -1191,11 +1476,29 @@ export function App() {
             <button
               className="btn ghost"
               style={{ flex: 1 }}
+              onClick={() => setReportModalOpen(true)}
+            >
+              上报设备
+            </button>
+          </div>
+
+          <div className="footer-meta-row">
+            <button
+              className="text-btn"
               disabled={busy}
               onClick={handleStartDualVirtualDemo}
             >
-              虚拟演示
+              加载双设备虚拟演示
             </button>
+            <a
+              className="agpl-source-link"
+              href="https://github.com/GRERAT666708/pulsehid"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="PulseHID 完整源码（GNU AGPL-3.0-or-later）"
+            >
+              开源源码 ↗
+            </a>
           </div>
         </div>
       </aside>
@@ -1208,14 +1511,20 @@ export function App() {
             readOnly={readOnly}
             busy={busy}
             handle={mouseHandle}
+            profile={mouseSession?.adapter.profile ?? null}
+            protocolSource={mouseSession?.kind ?? 'native'}
+            verificationTier={
+              mouseSession?.adapter.profile.verificationTier ?? mouseSession?.tier ?? 'verified'
+            }
             config={mouseConfig}
             telemetry={telemetry}
             btBatteries={btBatteries}
             autostart={autostart}
             onConnectMouse={handleConnectMouse}
             onLoadVirtualMouse={() => bindAndReadMouse(createVirtualA7Handle(), false)}
+            onOpenDeviceReport={() => setReportModalOpen(true)}
             onToggleAutostart={handleToggleAutostart}
-            onRefresh={() => mouseHandle && bindAndReadMouse(mouseHandle, false)}
+            onRefresh={() => mouseHandle && bindAndReadMouse(mouseHandle, false, mouseSession ?? undefined)}
             onSwitchActiveDpiStage={handleSwitchActiveDpiStage}
             onApplyDpi={handleApplyDpi}
             onSetPollingRate={handleSetPollingRate}
@@ -1229,27 +1538,73 @@ export function App() {
           />
         )}
 
-        {section === 'keyboard' && (
-          <HallEffectPanel
-            resolvedTheme={resolvedTheme}
+        {section === 'keyboard' &&
+          (keyboardSession?.kind === 'openmouse-bridge' && keyboardHandle && bridgedKbState ? (
+            <BridgedKeyboardPanel
+              readOnly={readOnly}
+              busy={busy}
+              tier={keyboardSession.adapter.profile.verificationTier ?? keyboardSession.tier}
+              handle={keyboardHandle}
+              state={bridgedKbState}
+              onRefresh={() => bindAndReadKeyboard(keyboardHandle, false, keyboardSession)}
+              onSetActiveProfile={(slot) =>
+                handleBridgedKbAction(`已切换至 Profile ${slot + 1}`, (ad) =>
+                  ad.setActiveProfile(slot, { readOnly, onLog: appendLog }),
+                )
+              }
+              onSetPollingRate={(hz) =>
+                handleBridgedKbAction(`键盘回报率已设为 ${hz} Hz`, (ad) =>
+                  ad.setPollingRate(hz, { readOnly, onLog: appendLog }),
+                )
+              }
+              onSetBrightness={(v) =>
+                handleBridgedKbAction(`背光亮度已设为 ${v}`, (ad) =>
+                  ad.setBrightness(v, { readOnly, onLog: appendLog }),
+                )
+              }
+              onSetLightingEffect={(ef) =>
+                handleBridgedKbAction(`已切换灯效：${ef}`, (ad) =>
+                  ad.setLightingEffect(ef, { readOnly, onLog: appendLog }),
+                )
+              }
+              onOpenDeviceReport={() => setReportModalOpen(true)}
+            />
+          ) : (
+            <HallEffectPanel
+              resolvedTheme={resolvedTheme}
+              readOnly={readOnly}
+              busy={busy}
+              handle={keyboardHandle}
+              state={keyboardState}
+              onConnectKeyboard={handleConnectKeyboard}
+              onLoadVirtualKeyboard={() => bindAndReadKeyboard(createVirtualAce68Handle(), false)}
+              onOpenDeviceReport={() => setReportModalOpen(true)}
+              onRefresh={() =>
+                keyboardHandle &&
+                bindAndReadKeyboard(keyboardHandle, false, keyboardSession ?? undefined)
+              }
+              onSwitchProfile={handleSwitchKbProfile}
+              onToggleMacMode={handleToggleMacMode}
+              onCommitKeys={handleCommitKbKeys}
+              onApplySafeTypingPreset={handleApplySafeTyping}
+              onSetLighting={handleSetLighting}
+              onSetKeyBinding={handleSetKeyBinding}
+              onResetKeyToFactory={handleResetKeyToFactory}
+              onUpdateSocdPairs={handleUpdateSocdPairs}
+              onExportBackup={handleExportKbBackup}
+              onImportBackup={handleImportKbBackup}
+              onSetLiveTravelMode={handleSetKbLiveTravelMode}
+            />
+          ))}
+
+        {section === 'autoscene' && (
+          <AutoScenePanel
+            runtimeKind={runtimeKind}
+            scenes={scenes}
+            state={autoSceneState}
+            frontmostApp={frontmostApp}
             readOnly={readOnly}
-            busy={busy}
-            handle={keyboardHandle}
-            state={keyboardState}
-            onConnectKeyboard={handleConnectKeyboard}
-            onLoadVirtualKeyboard={() => bindAndReadKeyboard(createVirtualAce68Handle(), false)}
-            onRefresh={() => keyboardHandle && bindAndReadKeyboard(keyboardHandle, false)}
-            onSwitchProfile={handleSwitchKbProfile}
-            onToggleMacMode={handleToggleMacMode}
-            onCommitKeys={handleCommitKbKeys}
-            onApplySafeTypingPreset={handleApplySafeTyping}
-            onSetLighting={handleSetLighting}
-            onSetKeyBinding={handleSetKeyBinding}
-            onResetKeyToFactory={handleResetKeyToFactory}
-            onUpdateSocdPairs={handleUpdateSocdPairs}
-            onExportBackup={handleExportKbBackup}
-            onImportBackup={handleImportKbBackup}
-            onSetLiveTravelMode={handleSetKbLiveTravelMode}
+            onChange={persistAutoSceneState}
           />
         )}
 
@@ -1258,6 +1613,9 @@ export function App() {
             <div className="row">
               <h2 style={{ margin: 0 }}>HID 只读诊断与实时报文日志</h2>
               <div className="badge-row">
+                <button className="btn primary" onClick={() => setReportModalOpen(true)}>
+                  上报我的设备（脱敏导出）
+                </button>
                 <button className="btn" onClick={handleScanAllDevices}>
                   扫描当前 HID 接口
                 </button>
@@ -1303,11 +1661,29 @@ export function App() {
             </div>
 
             <div className="notice">
-              合规声明：PulseHID 为独立 GPL-3.0 开源社区项目，与迈从（MCHOSE）及任何外设厂商无官方关联。本项目采用干净室实现，永久不提供固件刷写（OTA/DFU）或底层出厂磁力校准写入功能。
+              合规声明：PulseHID 为独立 <strong>GNU AGPL-3.0-or-later</strong> 开源社区项目（多品牌协议桥接由 <code>@openmouse/protocol</code> 与 <code>@openmouse/keyboard-protocol</code> 驱动），与迈从（MCHOSE）及任何外设厂商无官方关联。本项目永久不提供固件刷写（OTA/DFU）或底层出厂磁力校准写入功能。
             </div>
           </section>
         )}
       </main>
+
+      <WriteUnlockModal
+        open={unlockModalOpen}
+        deviceName={activeUnlockDeviceName}
+        tier={activeUnlockTier}
+        canAutoBackup={Boolean(mouseHandle && mouseConfig)}
+        onConfirm={handleConfirmUnlock}
+        onCancel={() => setUnlockModalOpen(false)}
+      />
+
+      <DeviceReportModal
+        open={reportModalOpen}
+        runtimeKind={runtimeKind}
+        transport={transport}
+        appVersion="0.2.0"
+        onClose={() => setReportModalOpen(false)}
+        onToast={pushToast}
+      />
 
       <ToastStack
         toasts={toasts}

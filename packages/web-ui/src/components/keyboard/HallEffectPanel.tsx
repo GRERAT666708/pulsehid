@@ -15,6 +15,7 @@ import {
   KB_LIGHTING_EFFECTS,
   KEYMAP_QUICK_PRESETS,
   resolveKeyCodeFromFactoryEntry,
+  SUPPORTED_BRAND_CATALOG,
 } from '@pulsehid/protocols';
 import {
   isTauriRuntime,
@@ -24,6 +25,7 @@ import {
   subscribeWindowWillHide,
 } from '../../transports/tauri.js';
 import { FloatingSaveBar } from '../common/FloatingSaveBar.js';
+import { VerificationBadge } from '../common/VerificationBadge.js';
 import { HallEffectBoard, type KeyboardVisualTheme } from './HallEffectBoard.js';
 import { MagneticSwitchSvg } from './MagneticSwitchSvg.js';
 
@@ -35,6 +37,7 @@ export interface HallEffectPanelProps {
   state: HallEffectConfigState | null;
   onConnectKeyboard: () => void;
   onLoadVirtualKeyboard: () => void;
+  onOpenDeviceReport?: () => void;
   onRefresh: () => void;
   onSwitchProfile: (profileIndex: number) => void;
   onToggleMacMode: (macMode: boolean) => void;
@@ -76,6 +79,7 @@ export function HallEffectPanel({
   state,
   onConnectKeyboard,
   onLoadVirtualKeyboard,
+  onOpenDeviceReport,
   onRefresh,
   onSwitchProfile,
   onToggleMacMode,
@@ -410,21 +414,37 @@ export function HallEffectPanel({
   }, []);
 
   if (!state) {
+    const kbBrands = SUPPORTED_BRAND_CATALOG.find((g) => g.category === 'keyboard');
     return (
       <section className="card empty-hero">
         <div className="empty-icon">⌨️</div>
-        <h2>尚未检测到 Ace 68 Air-III 磁轴键盘</h2>
-        <p className="muted" style={{ maxWidth: 460, textAlign: 'center' }}>
-          通过 USB-C 插入键盘后将自动发现并直连；你也可以先加载 68 键虚拟演示体验拉框选键、磁轴剖面动画与 RGB 光效。
+        <h2>尚未检测到兼容磁轴 / 客制化键盘</h2>
+        <p className="muted" style={{ maxWidth: 520, textAlign: 'center' }}>
+          插入 USB-C 键盘后将自动发现：迈从 Ace 68 Air-III 将自动进入旗舰磁轴实时行程工作台，其余{' '}
+          <strong>Wooting / ATK / Keychron / AULA / VIA 等 16 品牌键盘</strong>将通过多品牌桥接层安全接入。
         </p>
-        <div className="badge-row" style={{ marginTop: 14 }}>
+        <div className="badge-row" style={{ marginTop: 14, justifyContent: 'center' }}>
           <button className="btn primary" disabled={busy} onClick={onConnectKeyboard}>
-            连接磁轴键盘（0x41E4）
+            连接键盘（16 品牌）
           </button>
           <button className="btn" disabled={busy} onClick={onLoadVirtualKeyboard}>
             加载虚拟 Ace 68 演示
           </button>
+          {onOpenDeviceReport && (
+            <button className="btn ghost" onClick={onOpenDeviceReport}>
+              上报我的设备
+            </button>
+          )}
         </div>
+        {kbBrands && (
+          <div className="brand-chip-wall">
+            {kbBrands.brands.map((b) => (
+              <span key={b} className="brand-chip">
+                {b}
+              </span>
+            ))}
+          </div>
+        )}
       </section>
     );
   }
@@ -500,6 +520,8 @@ export function HallEffectPanel({
         <div>
           <h2 className="panel-title">
             {handle?.info.productName ?? 'Ace 68 Air-III'}
+            <VerificationBadge tier="verified" />
+            <span className="pill-tag">原生驱动</span>
             <span className="pill-tag">固件 {state.firmwareVersion ?? '-'}</span>
             <span className="pill-tag">{state.pollingRateHz} Hz</span>
           </h2>

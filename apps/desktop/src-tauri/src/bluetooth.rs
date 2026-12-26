@@ -59,8 +59,7 @@ fn extract_quoted_value(line: &str, prefix: &str) -> Option<String> {
     Some(unquoted.to_string())
 }
 
-#[tauri::command]
-pub fn bt_list_batteries() -> Result<Vec<BluetoothBatteryInfo>, String> {
+pub fn bt_list_batteries_sync() -> Result<Vec<BluetoothBatteryInfo>, String> {
     #[cfg(target_os = "macos")]
     {
         let output = Command::new("/usr/sbin/ioreg")
@@ -74,6 +73,13 @@ pub fn bt_list_batteries() -> Result<Vec<BluetoothBatteryInfo>, String> {
     {
         Ok(Vec::new())
     }
+}
+
+#[tauri::command]
+pub async fn bt_list_batteries() -> Result<Vec<BluetoothBatteryInfo>, String> {
+    tauri::async_runtime::spawn_blocking(bt_list_batteries_sync)
+        .await
+        .map_err(|e| format!("bt_list_batteries task join error: {e}"))?
 }
 
 #[cfg(test)]

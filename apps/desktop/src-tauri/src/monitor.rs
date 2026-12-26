@@ -1,7 +1,7 @@
 use crate::bluetooth;
-use crate::hid_bridge::{build_wire_report, strip_report_id, HidBridgeState};
+use crate::hid_bridge::{build_wire_report, strip_report_id, HidBridgeState, HidWorkerContext};
 use crate::tray;
-use hidapi::{HidApi, HidDevice};
+use hidapi::HidDevice;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::thread;
@@ -214,55 +214,58 @@ fn query_feature(
     Err(format!("HID echo mismatch for cmd 0x{cmd:02X}"))
 }
 
-fn find_realtek_path_and_name() -> Option<(String, String)> {
-    let api = HidApi::new().ok()?;
-    let info = api
-        .device_list()
-        .find(|d| d.vendor_id() == REALTEK_VID && d.usage_page() == REALTEK_CONFIG_PAGE)?;
-    let path = info.path().to_string_lossy().into_owned();
-    let name = info.product_string().unwrap_or("MCHOSE Mouse").to_string();
-    Some((path, name))
+fn find_realtek_path_and_name(ctx: &mut HidWorkerContext) -> Option<(String, String)> {
+    let devices = ctx.list_devices().ok()?;
+    let info = devices
+        .into_iter()
+        .find(|d| d.vendor_id == REALTEK_VID && d.usage_page == REALTEK_CONFIG_PAGE)?;
+    let name = if info.product_string.is_empty() {
+        "MCHOSE Mouse".to_string()
+    } else {
+        info.product_string
+    };
+    Some((info.path, name))
 }
 
 fn poll_realtek_device(hid_state: &HidBridgeState) -> PollOutcome {
-    let Ok(_guard) = hid_state.lock_io() else {
-        return PollOutcome::DeviceAbsent;
-    };
-    let Some((path, name)) = find_realtek_path_and_name() else {
-        return PollOutcome::DeviceAbsent;
-    };
+    let res = hid_state.run_sync(|ctx| {
+        let Some((path, name)) = find_realtek_path_and_name(ctx) else {
+            return Ok(PollOutcome::DeviceAbsent);
+        };
 
-    let query_res = hid_state.with_device(&path, |dev| {
-        query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_READ_BATTERY, &[])
+        let query_res = ctx.with_device(&path, |dev| {
+            query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_READ_BATTERY, &[])
+        });
+
+        let Ok(d) = query_res else {
+            return Ok(PollOutcome::TransientBusy { device_name: name });
+        };
+
+        let flags = *d.get(9).unwrap_or(&0);
+        let connect_mode = flags & 0x07;
+        let connect_status = (flags >> 3) & 0x01;
+        let raw_percent = (*d.get(10).unwrap_or(&0)).min(100);
+        let charging = *d.get(11).unwrap_or(&0) == 1;
+
+        let (link_state, percent) = if connect_mode == 0 {
+            ("wired".to_string(), Some(raw_percent))
+        } else if connect_mode == 1 && connect_status == 1 {
+            ("online".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+        } else if connect_mode == 1 {
+            ("sleeping".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+        } else {
+            ("unknown".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
+        };
+
+        Ok(PollOutcome::Reading(TelemetrySnapshot {
+            device_name: name,
+            percent,
+            charging,
+            link_state,
+            source: "hid".to_string(),
+        }))
     });
-
-    let Ok(d) = query_res else {
-        return PollOutcome::TransientBusy { device_name: name };
-    };
-
-    let flags = *d.get(9).unwrap_or(&0);
-    let connect_mode = flags & 0x07;
-    let connect_status = (flags >> 3) & 0x01;
-    let raw_percent = (*d.get(10).unwrap_or(&0)).min(100);
-    let charging = *d.get(11).unwrap_or(&0) == 1;
-
-    let (link_state, percent) = if connect_mode == 0 {
-        ("wired".to_string(), Some(raw_percent))
-    } else if connect_mode == 1 && connect_status == 1 {
-        ("online".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
-    } else if connect_mode == 1 {
-        ("sleeping".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
-    } else {
-        ("unknown".to_string(), if raw_percent > 0 { Some(raw_percent) } else { None })
-    };
-
-    PollOutcome::Reading(TelemetrySnapshot {
-        device_name: name,
-        percent,
-        charging,
-        link_state,
-        source: "hid".to_string(),
-    })
+    res.unwrap_or(PollOutcome::DeviceAbsent)
 }
 
 pub fn seed_external_battery(app: &AppHandle, device_name: &str, percent: u8, charging: bool) {
@@ -285,29 +288,30 @@ pub fn seed_external_battery(app: &AppHandle, device_name: &str, percent: u8, ch
 
 pub fn quick_switch_dpi_stage(app: &AppHandle, stage_index: u8) -> Result<(), String> {
     let hid_state = app.state::<HidBridgeState>();
-    let _guard = hid_state.lock_io()?;
-    let (path, _) = find_realtek_path_and_name()
-        .ok_or_else(|| "No compatible 0x3837 mouse connected".to_string())?;
+    hid_state.run_sync(move |ctx| {
+        let (path, _) = find_realtek_path_and_name(ctx)
+            .ok_or_else(|| "No compatible 0x3837 mouse connected".to_string())?;
 
-    hid_state.with_device(&path, |dev| {
-        let cfg = query_feature(dev, REPORT_ID_LONG, LONG_LEN, CMD_READ_FULL_CONFIG, &[])?;
-        let dpi_sum = (*cfg.get(17).unwrap_or(&6)).clamp(1, 6);
-        if stage_index >= dpi_sum {
-            return Err(format!("DPI stage {} out of enabled range 1..{}", stage_index + 1, dpi_sum));
-        }
-        let reserved = *cfg.get(4).unwrap_or(&0);
-        let mut args = Vec::with_capacity(16);
-        args.push(stage_index);
-        args.push(stage_index);
-        args.push(reserved);
-        for off in 5..17 {
-            args.push(*cfg.get(off).unwrap_or(&0));
-        }
-        args.push(dpi_sum);
+        ctx.with_device(&path, |dev| {
+            let cfg = query_feature(dev, REPORT_ID_LONG, LONG_LEN, CMD_READ_FULL_CONFIG, &[])?;
+            let dpi_sum = (*cfg.get(17).unwrap_or(&6)).clamp(1, 6);
+            if stage_index >= dpi_sum {
+                return Err(format!("DPI stage {} out of enabled range 1..{}", stage_index + 1, dpi_sum));
+            }
+            let reserved = *cfg.get(4).unwrap_or(&0);
+            let mut args = Vec::with_capacity(16);
+            args.push(stage_index);
+            args.push(stage_index);
+            args.push(reserved);
+            for off in 5..17 {
+                args.push(*cfg.get(off).unwrap_or(&0));
+            }
+            args.push(dpi_sum);
 
-        thread::sleep(Duration::from_millis(25));
-        let _ = query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_WRITE_DPI, &args)?;
-        Ok(())
+            thread::sleep(Duration::from_millis(25));
+            let _ = query_feature(dev, REPORT_ID_SHORT, SHORT_LEN, CMD_WRITE_DPI, &args)?;
+            Ok(())
+        })
     })
 }
 
@@ -317,7 +321,7 @@ pub fn poll_once_and_update(app: &AppHandle) -> Option<TelemetrySnapshot> {
 
     let mut outcome = poll_realtek_device(&hid_state);
     if matches!(outcome, PollOutcome::DeviceAbsent) {
-        if let Some(bt) = bluetooth::bt_list_batteries()
+        if let Some(bt) = bluetooth::bt_list_batteries_sync()
             .ok()
             .and_then(|mut list| list.drain(..).next())
         {
@@ -389,16 +393,20 @@ pub fn spawn_background_monitor(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn monitor_get_telemetry(
+pub async fn monitor_get_telemetry(
     app: AppHandle,
     force_refresh: Option<bool>,
 ) -> Result<Option<TelemetrySnapshot>, String> {
-    if force_refresh.unwrap_or(false) {
-        return Ok(poll_once_and_update(&app));
-    }
-    let state = app.state::<MonitorState>();
-    let latest = state.latest.lock().map_err(|e| e.to_string())?.clone();
-    Ok(latest)
+    tauri::async_runtime::spawn_blocking(move || {
+        if force_refresh.unwrap_or(false) {
+            return Ok(poll_once_and_update(&app));
+        }
+        let state = app.state::<MonitorState>();
+        let latest = state.latest.lock().map_err(|e| e.to_string())?.clone();
+        Ok(latest)
+    })
+    .await
+    .map_err(|e| format!("monitor_get_telemetry task join error: {e}"))?
 }
 
 #[cfg(test)]

@@ -12,9 +12,9 @@ cask "pulsehid" do
   app "PulseHID.app"
 
   zap trash: [
-    "~/Library/Application Support/io.github.pulsehid.app",
-    "~/Library/Caches/io.github.pulsehid.app",
-    "~/Library/Preferences/io.github.pulsehid.app.plist",
-    "~/Library/WebKit/io.github.pulsehid.app",
+    "~/Library/Application Support/io.github.grerat666708.pulsehid",
+    "~/Library/Caches/io.github.grerat666708.pulsehid",
+    "~/Library/Preferences/io.github.grerat666708.pulsehid.plist",
+    "~/Library/WebKit/io.github.grerat666708.pulsehid",
   ]
 end

@@ -1348,6 +1348,148 @@ input[type="checkbox"] {
   color: var(--notice-text);
 }
 
+/* Verification Tier Badges */
+.tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.tier-dot {
+  font-size: 8px;
+  line-height: 1;
+}
+
+.tier-verified {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+  border: 1px solid color-mix(in srgb, var(--green) 36%, transparent);
+}
+
+.tier-family {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber);
+  border: 1px solid color-mix(in srgb, var(--amber) 36%, transparent);
+}
+
+.tier-experimental {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+/* Modals (Write Unlock + Report My Device) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 500px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+}
+
+.modal-card.modal-wide {
+  max-width: 680px;
+}
+
+/* Read-only Telemetry Grid & Brand Chip Wall */
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.telemetry-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.brand-chip-wall {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 18px;
+  max-width: 620px;
+}
+
+.brand-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--panel-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.auto-rule-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 8px;
+}
+
+.auto-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.auto-rule-actions .mini-input {
+  width: auto;
+  min-width: 126px;
+}
+
+.footer-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.agpl-source-link {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-decoration: none;
+  transition: color 140ms ease;
+}
+
+.agpl-source-link:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
 /* Smooth Transitions & Reduced Motion Respect */
 .fade-in {
   animation: fadeSlide 180ms cubic-bezier(0.22, 1, 0.36, 1);

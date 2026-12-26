@@ -5,8 +5,8 @@
 <h1 align="center">PulseHID</h1>
 
 <p align="center">
-  <strong>Open-source, telemetry-free, native-grade macOS & WebHID configurator for gaming mice and Hall-Effect magnetic keyboards.</strong><br />
-  Shared TypeScript Protocol Core · Lightweight Tauri v2 Universal macOS App · Zero-Install WebHID Web App
+  <strong>Open-source, telemetry-free, macOS-first peripheral hub for 100+ gaming mice and Hall-Effect magnetic keyboards.</strong><br />
+  Native Verified Drivers + Multi-Brand OpenMouse Protocol Bridge · Signed & Notarized Universal macOS App · Zero-Install WebHID
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
     <img src="https://img.shields.io/badge/WebHID-Live%20Web%20App-0A84FF?style=flat-square&logo=googlechrome&logoColor=white" alt="WebHID Live" />
   </a>
   <a href="./LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0--only-blue?style=flat-square" alt="GPL-3.0" />
+    <img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue?style=flat-square" alt="AGPL-3.0-or-later" />
   </a>
   <img src="https://img.shields.io/badge/Privacy-100%25%20Offline%20%C2%B7%20Zero%20Telemetry-10B981?style=flat-square" alt="Zero Telemetry" />
 </p>
@@ -37,7 +37,7 @@
 
 ---
 
-> **Disclaimer & Legal Notice**: PulseHID is an independent community open-source project licensed under **GNU GPL v3.0**, with no affiliation, endorsement, or sponsorship from MCHOSE or any hardware vendor (see [DISCLAIMER.md](./DISCLAIMER.md)). For hardware safety and clean-room compliance, PulseHID **permanently omits firmware flashing (OTA/DFU/Bootloader) and raw factory magnetic calibration writes**.
+> **Disclaimer & Legal Notice**: PulseHID is an independent community open-source project licensed under **GNU AGPL-3.0-or-later** (multi-brand protocol bridge powered by [`@openmouse/protocol`](https://github.com/OpenMouse-Project/mouse-protocol) and [`@openmouse/keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol)), with no affiliation, endorsement, or sponsorship from MCHOSE or any hardware vendor (see [DISCLAIMER.md](./DISCLAIMER.md) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)). For hardware safety, PulseHID **permanently omits firmware flashing (OTA/DFU/Bootloader) and unguarded factory magnetic calibration writes**.
 
 ---
 
@@ -59,7 +59,7 @@ Designed around **Apple macOS Neutral HIG** aesthetics—automatically following
   <tr>
     <td width="50%">
       <img src="./docs/screenshots/mouse-dpi-dark.png" alt="PulseHID Dark Mode Mouse DPI & Performance" />
-      <p align="center"><sub><b>Dark Mode · Multi-Stage Mouse DPI & 8KHz Polling</b><br />1–6 stages, independent X/Y axes, LOD, debounce & sensor tuning</sub></p>
+      <p align="center"><sub><b>Dark Mode · Multi-Stage Mouse DPI & 8KHz Polling</b><br />Independent X/Y axes, LOD, debounce & sensor tuning</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/screenshots/mouse-buttons-light.png" alt="PulseHID Light Mode Interactive 6-Button Mouse SVG" />
@@ -70,33 +70,40 @@ Designed around **Apple macOS Neutral HIG** aesthetics—automatically following
 
 ---
 
-## 🏆 Why PulseHID?
+## 🏆 Why macOS Users Choose PulseHID
 
-| Feature | Typical Vendor Software | **PulseHID** |
+| Feature | Typical Vendor Software / Generic Tools | **PulseHID** |
 | :--- | :--- | :--- |
-| **Native macOS Support** | Windows-only or heavy browser wrapper | **Native Tauri v2 Universal binary** (Apple Silicon + Intel, ~9 MB DMG) |
-| **Signing & Notarization** | Unsigned warnings or Gatekeeper bypasses | **Apple Developer ID signed, notarized (`notarytool`), and stapled** |
-| **macOS Permissions** | Often demands Accessibility / Input Monitoring | **Zero high-risk permissions** — talks directly to vendor HID config interfaces |
-| **Privacy & Telemetry** | Cloud accounts, analytics, remote web scripts | **100% offline & local** — zero accounts, zero telemetry |
-| **Menu Bar Integration** | No native macOS wireless mouse battery readout | **Adaptive monochrome template tray icon + live battery**, sleep-frame caching, 20%/10% low-battery alerts & Launch-at-Login |
+| **Signing & Notarization** | Windows-only or ad-hoc unsigned macOS builds | **Apple Developer ID signed, notarized (`notarytool`), stapled Universal binary (Apple Silicon + Intel)** |
+| **Multi-Brand Coverage** | One bloated app per brand | **Tier-1 native MCHOSE drivers + `@openmouse/*` bridge for 100+ gaming mice & 16 keyboard brands** |
+| **macOS Auto-Scene Switching** | Heavy daemons or Accessibility prompts | **Native `NSWorkspace` foreground app watcher (zero TCC prompts)** with 300ms debounce, default fallback scene & read-only guard |
+| **Safety & Crowdsourcing** | Blind writes on unverified models | **3-Tier Verification Badges**, safe read-only default + auto JSON snapshot before unlocking, plus one-click sanitized **Report My Device** |
+| **Privacy & Telemetry** | Cloud accounts & analytics | **100% offline & local** — zero accounts, zero telemetry |
 | **Live Analog Hall-Effect UI** | Web-only or jumpy binary animations | **Hardware `0xA0` real-time analog travel** with `0.35mm / 30ms` anti-vibration gate, taut linear damping & 650ms peak-hold marker |
-| **Clean-Room Safety** | Closed source | **100% clean-room GPL-3.0**, strict range guards, 1.50mm Safe Typing Rescue, zero OTA/DFU or calibration writes |
 
 ---
 
-## 🔌 Verified Hardware Compatibility
+## 🔌 Compatibility Tiers
 
-| Category | Model | VID:PID | Config Interface | Verified Firmware | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 2.4G / Wired Mouse | **MCHOSE A7 V2 Pro** (RealTek) | `0x3837:0x100A` (2.4G)<br />`0x3837:0x4018` (Wired) | Interface 2<br />`UsagePage 0xFF01 / Usage 0x0001` | `5.42.2.4` | ✅ Verified full R/W + Menu Bar battery |
-| 68-Key Magnetic Keyboard | **MCHOSE Ace 68 Air-III** | `0x41E4:0x2132` | Interface 1<br />`UsagePage 0x0001 / Usage 0x0000` | `0x0116` (`GL8KH-PRO`) | ✅ Verified full R/W + `0xA0` live travel |
+| Tier | Covered Devices / Brands | Transport | Safety Policy |
+| :--- | :--- | :--- | :--- |
+| 🟢 **Tier 1 · Hardware Verified** | **MCHOSE A7 V2 Pro** (`0x3837:0x100A`, fw `5.42.2.4`)<br />**MCHOSE Ace 68 Air-III** (`0x41E4:0x2132`, fw `0x0116`) | Priority-1 native PulseHID drivers (IOKit + WebHID) | Writable out of the box with range guards & 1.50mm Safe Typing rescue |
+| 🟡 **Tier 2 · Community Verified** | Verified protocol families in `@openmouse/protocol` & `@openmouse/keyboard-protocol` | Built-in USB HID 1.11 Descriptor Parser + WebHID↔IOKit Shim | Defaults to Safe Read-Only; auto JSON snapshot before unlocking writes |
+| 🔵 **Tier 3 · Experimental** | 100+ mice (Logitech G, Razer, ATK/VXE, Pulsar, Lamzu, Keychron, Endgame Gear, Finalmouse, WLMouse, Rapoo, etc.) & 16 keyboard brands (Wooting, ATK, Keychron HE, AULA, Attack Shark, Wuque, VIA, etc.) | Built-in USB HID 1.11 Descriptor Parser + WebHID↔IOKit Shim | Defaults to Safe Read-Only; use **Report My Device** to submit sanitized descriptors |
+
+---
+
+## 🗺️ Roadmap (`v0.3.0`)
+
+- **Extended MCHOSE Hall-Effect Suite** (referencing [`open-he-mchose/driver`](https://github.com/open-he-mchose/driver), MIT): 32 MCHOSE `glw` keyboard profiles plus hardware SOCD (Snap Tap), RS, DKS, Mod-Tap, Toggle, onboard macros, and per-key RGB.
+- **Native macOS Pointer & Scroll Ergonomics**: One-click disable macOS pointer acceleration + independent mouse wheel scroll reversal (keeping trackpad natural scrolling intact).
 
 ---
 
 ## 📦 Installation
 
 ### macOS Desktop App (Recommended)
-1. Download **`PulseHID_0.1.0_universal.dmg`** from [GitHub Releases](https://github.com/GRERAT666708/pulsehid/releases/latest) (macOS 12+, Apple Silicon & Intel).
+1. Download the notarized Universal `.dmg` from [GitHub Releases](https://github.com/GRERAT666708/pulsehid/releases/latest) (macOS 12+, Apple Silicon & Intel).
 2. Drag **PulseHID.app** into Applications and launch directly—no Gatekeeper warnings.
 
 ### Homebrew Cask
@@ -105,7 +112,7 @@ brew install --cask ./Casks/pulsehid.rb
 ```
 
 ### Zero-Install WebHID Web App
-Open **[https://grerat666708.github.io/pulsehid/](https://grerat666708.github.io/pulsehid/)** in Chrome, Edge, or Arc (includes a built-in Virtual Demo mode to explore without hardware).
+Open **[https://grerat666708.github.io/pulsehid/](https://grerat666708.github.io/pulsehid/)** in Chrome, Edge, or Arc (includes a built-in Virtual Demo mode).
 
 ---
 
@@ -125,7 +132,7 @@ pnpm release:macos # Universal DMG + Developer ID sign + notarytool + stapler + 
 
 ## 📄 License & Attributions
 
-- **License**: [GNU General Public License v3.0 (GPL-3.0-only)](./LICENSE)
+- **License**: [GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)](./LICENSE)
 - **Disclaimer**: [DISCLAIMER.md](./DISCLAIMER.md)
 - **Contributing**: [CONTRIBUTING.md](./CONTRIBUTING.md)
 - **Third-Party Protocol Attributions**: [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)

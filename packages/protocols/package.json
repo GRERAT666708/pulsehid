@@ -1,8 +1,8 @@
 {
   "name": "@pulsehid/protocols",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "license": "GPL-3.0-only",
+  "license": "AGPL-3.0-or-later",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "scripts": {
@@ -10,6 +10,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@openmouse/keyboard-protocol": "^1.25.0",
+    "@openmouse/protocol": "^0.92.0",
     "@pulsehid/hid-core": "workspace:*"
   },
   "devDependencies": {

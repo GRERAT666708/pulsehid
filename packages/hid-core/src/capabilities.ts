@@ -1,5 +1,7 @@
 export type DeviceKind = 'mouse' | 'mechanical-keyboard' | 'hall-effect-keyboard';
 
+export type VerificationTier = 'verified' | 'family' | 'experimental';
+
 export type WirelessLinkState = 'wired' | 'online' | 'sleeping' | 'bluetooth' | 'unknown';
 
 export interface BatteryStatus {
@@ -83,6 +85,8 @@ export interface MouseConfigState {
   battery?: BatteryStatus;
   firmwareVersion?: string;
   innerPid?: number;
+  /** Optional read-only extra metadata exposed by multi-brand bridged drivers. */
+  extraTelemetry?: Record<string, string>;
 }
 
 export interface MouseConfigBackupV1 {
@@ -240,6 +244,8 @@ export interface DeviceProfileDefinition {
   usage?: number;
   interfaceNumber?: number;
   connectionMode?: 'wired' | 'dongle-2.4g' | 'auto';
+  verificationTier?: VerificationTier;
+  verificationNote?: string;
   capabilities: DeviceCapabilities;
   notes?: string;
 }

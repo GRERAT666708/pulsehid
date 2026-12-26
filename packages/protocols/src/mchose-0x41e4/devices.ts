@@ -35,6 +35,8 @@ export const MCHOSE_0X41E4_KEYBOARDS: readonly DeviceProfileDefinition[] = [
     usage: MCHOSE_0X41E4_CONFIG_USAGE,
     interfaceNumber: 1,
     connectionMode: 'wired',
+    verificationTier: 'verified',
+    verificationNote: '已在 macOS 物理真机实测通过（固件 0x0116 GL8KH-PRO，含 0xA0 实时行程流）',
     capabilities: ACE68_AIR_III_CAPABILITIES,
     notes:
       'Empirically probed on macOS IORegistry (VID 0x41E4, PID 0x2132, fw 0x0116, Interface 1 64B Interrupt OUT/IN).',

@@ -71,7 +71,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .tooltip("PulseHID")
         .menu(&menu);
     if let Ok(icon) = Image::from_bytes(TRAY_TEMPLATE_PNG) {
-        builder = builder.icon(icon).icon_as_template(true);
+        builder = builder.icon_templated(icon);
     }
     builder
         .on_menu_event(|app, event| {
@@ -80,7 +80,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 let app_clone = app.clone();
                 let owned_id = scene_id.to_string();
                 std::thread::spawn(move || {
-                    let _ = scenes::scene_apply(app_clone, owned_id);
+                    let _ = scenes::scene_apply_sync(app_clone, owned_id);
                 });
                 return;
             }

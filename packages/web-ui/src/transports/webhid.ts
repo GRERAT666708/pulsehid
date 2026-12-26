@@ -1,4 +1,5 @@
 import type {
+  HidCollectionInfo,
   HidDeviceDescriptor,
   HidDeviceFilter,
   HidDeviceHandle,
@@ -10,6 +11,10 @@ import type {
 interface WebHidCollectionInfo {
   usagePage: number;
   usage: number;
+  inputReports?: Array<{ reportId: number; items: Array<{ reportSize: number; reportCount: number }> }>;
+  outputReports?: Array<{ reportId: number; items: Array<{ reportSize: number; reportCount: number }> }>;
+  featureReports?: Array<{ reportId: number; items: Array<{ reportSize: number; reportCount: number }> }>;
+  children?: WebHidCollectionInfo[];
 }
 
 interface WebHidDeviceLike {
@@ -83,6 +88,23 @@ class WebHidDeviceHandle implements HidDeviceHandle {
 
   get isOpen(): boolean {
     return this.device.opened;
+  }
+
+  getNativeWebHidDevice(): unknown {
+    return this.device;
+  }
+
+  getCollections(): HidCollectionInfo[] {
+    const normalize = (cols: WebHidCollectionInfo[] | undefined): HidCollectionInfo[] =>
+      (cols ?? []).map((c) => ({
+        usagePage: c.usagePage,
+        usage: c.usage,
+        inputReports: c.inputReports ?? [],
+        outputReports: c.outputReports ?? [],
+        featureReports: c.featureReports ?? [],
+        children: normalize(c.children),
+      }));
+    return normalize(this.device.collections);
   }
 
   async open(): Promise<void> {

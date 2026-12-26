@@ -1,6 +1,5 @@
 use crate::hid_bridge::HidBridgeState;
 use crate::monitor;
-use hidapi::HidApi;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -57,60 +56,72 @@ pub fn build_kb_64_packet(cmd: u8, len: u8, offset: u16, data: &[u8]) -> [u8; 64
 
 fn switch_keyboard_profile(app: &AppHandle, profile_index: u8) -> Result<String, String> {
     let hid_state = app.state::<HidBridgeState>();
-    let _guard = hid_state.lock_io()?;
-    let api = HidApi::new().map_err(|e| e.to_string())?;
-    let Some(info) = api
-        .device_list()
-        .find(|d| d.vendor_id() == VID_KB_41E4 && (d.interface_number() == 1 || d.usage() == 0))
-    else {
-        return Ok("未连接 0x41E4 磁轴键盘（已跳过）".to_string());
-    };
-    let dev = info.open_device(&api).map_err(|e| e.to_string())?;
+    hid_state.run_sync(move |ctx| {
+        let devices = ctx.list_devices()?;
+        let Some(info) = devices
+            .into_iter()
+            .find(|d| d.vendor_id == VID_KB_41E4 && (d.interface_number == 1 || d.usage == 0))
+        else {
+            return Ok("未连接 0x41E4 磁轴键盘（已跳过）".to_string());
+        };
 
-    // Read current profile table (0x04) so we preserve enabled count and order
-    let req = build_kb_64_packet(CMD_KB_READ_PROFILES, 16, 0, &[]);
-    let mut wire = [0u8; 65];
-    wire[0] = 0x00;
-    wire[1..65].copy_from_slice(&req);
-    dev.write(&wire).map_err(|e| e.to_string())?;
+        ctx.with_device(&info.path, |dev| {
+            // Read current profile table (0x04) so we preserve enabled count and order
+            let req = build_kb_64_packet(CMD_KB_READ_PROFILES, 16, 0, &[]);
+            let mut wire = [0u8; 65];
+            wire[0] = 0x00;
+            wire[1..65].copy_from_slice(&req);
+            dev.write(&wire).map_err(|e| e.to_string())?;
 
-    let mut rx = [0u8; 65];
-    let n = dev.read_timeout(&mut rx, 500).map_err(|e| e.to_string())?;
-    if n < 14 {
-        return Err("读取键盘 Profile 表超时".to_string());
-    }
-    let slice = if n == 65 && rx[0] == 0 { &rx[1..65] } else { &rx[..n] };
-    let mut prof_data = [0u8; 6];
-    prof_data[0] = profile_index.min(3);
-    prof_data[1] = (*slice.get(9).unwrap_or(&4)).clamp(1, 4);
-    for i in 0..4 {
-        prof_data[2 + i] = *slice.get(10 + i).unwrap_or(&(i as u8));
-    }
+            let mut rx = [0u8; 65];
+            let n = dev.read_timeout(&mut rx, 500).map_err(|e| e.to_string())?;
+            if n < 14 {
+                return Err("读取键盘 Profile 表超时".to_string());
+            }
+            let slice = if n == 65 && rx[0] == 0 { &rx[1..65] } else { &rx[..n] };
+            let mut prof_data = [0u8; 6];
+            prof_data[0] = profile_index.min(3);
+            prof_data[1] = (*slice.get(9).unwrap_or(&4)).clamp(1, 4);
+            for i in 0..4 {
+                prof_data[2 + i] = *slice.get(10 + i).unwrap_or(&(i as u8));
+            }
 
-    let write_pkt = build_kb_64_packet(CMD_KB_WRITE_PROFILES, 6, 0, &prof_data);
-    wire[1..65].copy_from_slice(&write_pkt);
-    dev.write(&wire).map_err(|e| e.to_string())?;
-    let _ = dev.read_timeout(&mut rx, 300);
+            let write_pkt = build_kb_64_packet(CMD_KB_WRITE_PROFILES, 6, 0, &prof_data);
+            wire[1..65].copy_from_slice(&write_pkt);
+            dev.write(&wire).map_err(|e| e.to_string())?;
+            let _ = dev.read_timeout(&mut rx, 300);
 
-    Ok(format!("已切换至 Profile {}", profile_index + 1))
+            Ok(format!("已切换至 Profile {}", profile_index + 1))
+        })
+    })
 }
 
-#[tauri::command]
-pub fn scene_apply(app: AppHandle, scene_id: String) -> Result<JointSceneResult, String> {
+pub fn scene_apply_sync(app: AppHandle, scene_id: String) -> Result<JointSceneResult, String> {
     let spec = resolve_scene(&scene_id)
         .ok_or_else(|| format!("Unknown joint scene id: {scene_id}"))?;
     apply_custom_targets(&app, spec.id, spec.mouse_dpi_stage, spec.keyboard_profile_index)
 }
 
 #[tauri::command]
-pub fn scene_apply_custom(
+pub async fn scene_apply(app: AppHandle, scene_id: String) -> Result<JointSceneResult, String> {
+    tauri::async_runtime::spawn_blocking(move || scene_apply_sync(app, scene_id))
+        .await
+        .map_err(|e| format!("scene_apply task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn scene_apply_custom(
     app: AppHandle,
     scene_id: String,
     mouse_dpi_stage: u8,
     keyboard_profile_index: u8,
 ) -> Result<JointSceneResult, String> {
     validate_custom_scene_targets(mouse_dpi_stage, keyboard_profile_index)?;
-    apply_custom_targets(&app, &scene_id, mouse_dpi_stage, keyboard_profile_index)
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_custom_targets(&app, &scene_id, mouse_dpi_stage, keyboard_profile_index)
+    })
+    .await
+    .map_err(|e| format!("scene_apply_custom task join error: {e}"))?
 }
 
 pub fn validate_custom_scene_targets(mouse_dpi_stage: u8, keyboard_profile_index: u8) -> Result<(), String> {
@@ -131,14 +142,34 @@ fn apply_custom_targets(
     mouse_dpi_stage: u8,
     keyboard_profile_index: u8,
 ) -> Result<JointSceneResult, String> {
-    let mouse_result = match monitor::quick_switch_dpi_stage(app, mouse_dpi_stage) {
-        Ok(()) => format!("鼠标已切换至 DPI 档位 {}", mouse_dpi_stage + 1),
-        Err(e) => format!("鼠标未切换（{e}）"),
+    scene_apply_guarded(app, scene_id, mouse_dpi_stage, keyboard_profile_index, true, true)
+}
+
+/// Applies a joint scene while respecting per-device read-only safety locks.
+pub fn scene_apply_guarded(
+    app: &AppHandle,
+    scene_id: &str,
+    mouse_dpi_stage: u8,
+    keyboard_profile_index: u8,
+    allow_mouse_write: bool,
+    allow_kb_write: bool,
+) -> Result<JointSceneResult, String> {
+    let mouse_result = if allow_mouse_write {
+        match monitor::quick_switch_dpi_stage(app, mouse_dpi_stage) {
+            Ok(()) => format!("鼠标已切换至 DPI 档位 {}", mouse_dpi_stage + 1),
+            Err(e) => format!("鼠标未切换（{e}）"),
+        }
+    } else {
+        "鼠标处于只读保护（已跳过）".to_string()
     };
 
-    let keyboard_result = match switch_keyboard_profile(app, keyboard_profile_index) {
-        Ok(msg) => format!("键盘：{msg}"),
-        Err(e) => format!("键盘未切换（{e}）"),
+    let keyboard_result = if allow_kb_write {
+        match switch_keyboard_profile(app, keyboard_profile_index) {
+            Ok(msg) => format!("键盘：{msg}"),
+            Err(e) => format!("键盘未切换（{e}）"),
+        }
+    } else {
+        "键盘处于只读保护（已跳过）".to_string()
     };
 
     Ok(JointSceneResult {
