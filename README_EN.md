@@ -49,7 +49,7 @@ Designed around **Apple macOS Neutral HIG** aesthetics—automatically following
   <tr>
     <td width="50%">
       <img src="./docs/screenshots/keyboard-dark.png" alt="PulseHID Dark Mode Hall-Effect Trigger" />
-      <p align="center"><sub><b>Dark Mode · 68-Key Hall-Effect Board & Precision Switch Cutaway</b><br />Drag-marquee multi-select, live 0xA0 analog travel tracking & draggable actuation ruler</sub></p>
+      <p align="center"><sub><b>Dark Mode · Hall-Effect Trigger, Continuous RT & Switch Cutaway</b><br />6 parametric layouts, live 0xA0 analog travel tracking & draggable actuation ruler</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/screenshots/keyboard-light.png" alt="PulseHID Light Mode Anodized Silver Board" />
@@ -58,12 +58,22 @@ Designed around **Apple macOS Neutral HIG** aesthetics—automatically following
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/mouse-dpi-dark.png" alt="PulseHID Dark Mode Mouse DPI & Performance" />
-      <p align="center"><sub><b>Dark Mode · Multi-Stage Mouse DPI & 8KHz Polling</b><br />Independent X/Y axes, LOD, debounce & sensor tuning</sub></p>
+      <img src="./docs/screenshots/keyboard-advanced-dark.png" alt="PulseHID Hardware SOCD, DKS & Mod-Tap" />
+      <p align="center"><sub><b>Dark Mode · Hardware Advanced Keys (SOCD / RS / LT / Mod-Tap / Toggle / DKS)</b><br />32-slot automatic allocator persisted directly to onboard keyboard flash</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/mouse-buttons-light.png" alt="PulseHID Light Mode Interactive 6-Button Mouse SVG" />
-      <p align="center"><sub><b>Light Mode · Interactive 6-Button Mouse Visualizer</b><br />One-click macOS side-button remapping with left-click anti-lockout guard</sub></p>
+      <img src="./docs/screenshots/keyboard-perkey-rgb-dark.png" alt="PulseHID Per-Key RGB Painter & Side Light-Box" />
+      <p align="center"><sub><b>Dark Mode · Per-Key RGB Painter & Side Light-Box</b><br />Zero-wear 0xDD live RAM preview, esports zone presets & independent side lighting</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/mouse-dpi-dark.png" alt="PulseHID Dark Mode Mouse DPI & Performance" />
+      <p align="center"><sub><b>Dark Mode · Multi-Stage Mouse DPI & 8KHz Polling</b><br />3-tier verification badge, independent X/Y axes, LOD, debounce & sensor tuning</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/macos-autoscene-light.png" alt="PulseHID Light Mode macOS Auto-Scene & Pointer Acceleration" />
+      <p align="center"><sub><b>Light Mode · macOS App Auto-Scene & Pointer Acceleration Control</b><br />Zero-permission NSWorkspace watcher with per-app linear pointer override</sub></p>
     </td>
   </tr>
 </table>

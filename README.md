@@ -49,7 +49,7 @@
   <tr>
     <td width="50%">
       <img src="./docs/screenshots/keyboard-dark.png" alt="PulseHID Dark Mode Hall-Effect Trigger" />
-      <p align="center"><sub><b>深色模式 · 68 键磁轴行程 & 精密磁轴剖面</b><br />支持拖拽拉框多选、硬件级 0xA0 实时行程跟手追踪与可拖动标尺</sub></p>
+      <p align="center"><sub><b>深色模式 · 磁轴行程、Continuous RT & 精密磁轴剖面</b><br />支持 6 套参数化配列、硬件 0xA0 实时行程追踪与可拖动标尺</sub></p>
     </td>
     <td width="50%">
       <img src="./docs/screenshots/keyboard-light.png" alt="PulseHID Light Mode Anodized Silver Board" />
@@ -58,12 +58,22 @@
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/mouse-dpi-dark.png" alt="PulseHID Dark Mode Mouse DPI & Performance" />
-      <p align="center"><sub><b>深色模式 · 鼠标多档位 DPI 与 8KHz 性能调校</b><br />支持多档位 X/Y 独立轴、回报率、LOD、防抖与休眠策略</sub></p>
+      <img src="./docs/screenshots/keyboard-advanced-dark.png" alt="PulseHID Hardware SOCD, DKS & Mod-Tap" />
+      <p align="center"><sub><b>深色模式 · 真硬件高级磁轴（SOCD / RS / LT / Mod-Tap / Toggle / DKS）</b><br />32 共享槽位自动分配，直接写入键盘板载 Flash 拔插生效</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/mouse-buttons-light.png" alt="PulseHID Light Mode Interactive 6-Button Mouse SVG" />
-      <p align="center"><sub><b>浅色模式 · 交互式 6 键矢量改键视图</b><br />内置 macOS 常用侧键快捷键与左键防锁死保护</sub></p>
+      <img src="./docs/screenshots/keyboard-perkey-rgb-dark.png" alt="PulseHID Per-Key RGB Painter & Side Light-Box" />
+      <p align="center"><sub><b>深色模式 · 单键自定义 RGB 涂色画板 & 侧边灯箱控制</b><br />支持 0xDD 零磨损 RAM 实时预览、FPS/MOBA 分区预设与侧灯盒</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/mouse-dpi-dark.png" alt="PulseHID Dark Mode Mouse DPI & Performance" />
+      <p align="center"><sub><b>深色模式 · 鼠标多档位 DPI 与 8KHz 性能调校</b><br />三级认证徽章 + X/Y 独立轴、LOD、防抖与休眠策略</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/macos-autoscene-light.png" alt="PulseHID Light Mode macOS Auto-Scene & Pointer Acceleration" />
+      <p align="center"><sub><b>浅色模式 · macOS App 自动场景联动 & 指针加速度接管</b><br />零权限 NSWorkspace 监控，切入游戏自动切档并切换线性无加速手感</sub></p>
     </td>
   </tr>
 </table>
